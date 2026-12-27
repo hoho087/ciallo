@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from aiortc import RTCConfiguration, RTCDataChannel, RTCIceServer, RTCPeerConnection, RTCSessionDescription
 
@@ -23,6 +24,7 @@ log = logging.getLogger(__name__)
 
 RPC_LABEL = "rpc"
 WATCH_INTERVAL_SECONDS = 5
+CONNECT_SECONDS = 60      # the phone gives up after 20 s
 SHUTDOWN_SECONDS = 3
 
 
@@ -34,6 +36,7 @@ class PeerSession:
         self.pc = pc
         self.channel: RTCDataChannel | None = None
         self.closed = False
+        self.created = time.monotonic()
         self._close_lock = asyncio.Lock()
 
     @property
@@ -47,7 +50,7 @@ class PeerSession:
             self.channel.send(text)
         except ValueError as exc:   # larger than the peer's max-message-size (SDP a=max-message-size)
             log.error("device %s: dropped outgoing message of %d bytes: %s",
-                      self.device_id, len(text.encode("utf-8")), exc)
+                      self.device_id, len(text.encode("utf-8", "replace")), exc)
 
     def notify(self, method: str, params: dict) -> None:
         self.send(notification(method, params))
@@ -191,11 +194,21 @@ class PeerManager:
 
     # ---- background ---------------------------------------------------------------------
 
+    def _drop_incomplete(self) -> None:
+        """If the phone vanishes after answering some ICE checks but before choosing a pair, aioice
+        waits for its choice forever."""
+        for session in list(self._sessions.values()):
+            if session.pc.connectionState != "connected" and time.monotonic() - session.created > CONNECT_SECONDS:
+                log.info("device %s: connection was never completed", session.device_id)
+                self._retire(session)
+
     async def _watch(self) -> None:
-        """Close connections of devices revoked from another process (the CLI) and update last_seen."""
+        """Close connections that were never completed and those of devices revoked from another
+        process (the CLI); update last_seen."""
         while True:
             await asyncio.sleep(WATCH_INTERVAL_SECONDS)
             try:
+                self._drop_incomplete()
                 ids = list(self._sessions)
                 if not ids:
                     continue

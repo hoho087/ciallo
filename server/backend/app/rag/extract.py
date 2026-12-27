@@ -6,6 +6,8 @@ import codecs
 from dataclasses import dataclass
 from pathlib import Path
 
+from ..text import valid_text
+
 SUPPORTED_EXTENSIONS = {".txt", ".md", ".markdown", ".pdf"}
 
 
@@ -41,18 +43,14 @@ def _read_text(path: Path) -> str:
     return raw.decode("utf-8", errors="replace")
 
 
-def _clean(text: str) -> str:
-    """Join split surrogate pairs and replace lone halves (from broken font tables), which no database accepts."""
-    return text.encode("utf-16-le", "surrogatepass").decode("utf-16-le", "replace")
-
-
 def _read_pdf(path: Path) -> list[Page]:
     from pypdf import PdfReader
     from pypdf.errors import PdfReadError
 
     try:
         reader = PdfReader(str(path))
-        pages = [Page(i + 1, _clean(page.extract_text() or "")) for i, page in enumerate(reader.pages)]
+        # Broken font tables can produce half characters.
+        pages = [Page(i + 1, valid_text(page.extract_text() or "")) for i, page in enumerate(reader.pages)]
     except PdfReadError as exc:
         raise ExtractError(f"cannot read PDF: {exc}") from exc
     if not any(p.text.strip() for p in pages):

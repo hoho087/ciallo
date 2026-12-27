@@ -74,6 +74,7 @@ def _message_out(row) -> dict:
         "rag_status": row["rag_status"],
         "rag_error": row["rag_error"],
         "rag_trace": json.loads(row["rag_trace_json"]) if row["rag_trace_json"] else [],
+        "client_id": row["client_id"],
         "created_at": row["created_at"],
     }
 

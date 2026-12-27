@@ -11,7 +11,9 @@ struct ConnectionStatusView: View {
         NavigationStack {
             List {
                 Section("狀態") {
-                    LabeledContent("連線", value: stateText)
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in      // counts down to the next retry
+                        LabeledContent("連線", value: stateText)
+                    }
                     if let stats = connection.stats {
                         LabeledContent("模式", value: stats.mode.title)
                         Text(stats.mode.explanation).font(.footnote).foregroundStyle(.secondary)

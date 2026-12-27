@@ -4,6 +4,7 @@ import SwiftUI
 struct PairingView: View {
     @Environment(AppModel.self) private var app
     @State private var showScanner = false
+    @State private var scanned: String?
     @State private var pasted = ""
     @State private var deviceName = UIDevice.current.name
     @State private var candidate: PairingURI?
@@ -53,10 +54,13 @@ struct PairingView: View {
                 }
             }
             .navigationTitle("配對 LocalBridge")
-            .sheet(isPresented: $showScanner) {
+            .sheet(isPresented: $showScanner, onDismiss: {
+                // Only now: an alert requested while the sheet is still closing may not appear.
+                if let code = scanned { scanned = nil; accept(code) }
+            }) {
                 QRScannerView { code in
+                    scanned = code
                     showScanner = false
-                    accept(code)
                 }
                 .ignoresSafeArea()
             }

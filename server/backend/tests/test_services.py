@@ -19,12 +19,13 @@ from app.config import Config
 from app.db import Database
 from app.llm import Delta, LLMClient, LLMError
 from app.http_api import create_app
-from app.rag.extract import _clean, extract_pages
+from app.rag.extract import extract_pages
 from app.rag.index import VectorIndex
 from app.rag.retriever import Source
 from app.services.chat import ChatService
 from app.services.documents import DocumentsService
 from app.identity import CTX_AUTH, CTX_SDP, b64u_encode, signed_message, verify
+from app.text import valid_text
 from app.signaling import SignalingError, _check_offer_text, handle_signaling
 
 
@@ -104,6 +105,32 @@ def test_sources_are_in_the_history_while_the_answer_is_still_streaming(db):
     asyncio.run(answer(ChatService(db, LLM(), Loop()), use_rag=True))
     assert seen[0]["status"] == "streaming" and seen[0]["rag_status"] == "ok"
     assert json.loads(seen[0]["sources_json"])[0]["filename"] == "a.md"
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+def test_unusual_characters_in_the_stream_lose_no_text(db, newline):
+    parts = ["A ", "x\u2028y \u2029z\u0085 ", "中文", "\ud83d", " end"]
+    events = [json.dumps({"choices": [{"delta": {"content": p}}]}, ensure_ascii=p == "\ud83d") for p in parts]
+    raw = "".join(f"data: {e}{newline}{newline}" for e in events).encode()
+
+    async def pieces():                                       # cut anywhere, also inside a character
+        for i in range(0, len(raw), 7):
+            yield raw[i:i + 7]
+
+    done = asyncio.run(answer(ChatService(db, client(lambda r: httpx.Response(200, content=pieces())), None)))
+    assert done["status"] == "done"
+    row = db.one("SELECT content FROM messages WHERE role = 'assistant'")
+    assert row["content"] == "A x\u2028y \u2029z\u0085 中文\ufffd end"
+
+
+def test_history_names_the_client_id_of_a_message(db):
+    async def scenario():
+        service = ChatService(db, client(lambda r: httpx.Response(200, text="data: [DONE]\n\n")), None)
+        sent = await service.send(FakeSession(), {"content": "hi", "client_id": "c1"})
+        await asyncio.gather(*[task for _, task in service._running.values()])
+        return await service.get_conversation(FakeSession(), {"id": sent["conversation_id"]})
+
+    assert [m["client_id"] for m in asyncio.run(scenario())["messages"]] == ["c1", "c1"]
 
 
 def test_message_sent_again_is_not_stored_twice(db):
@@ -291,7 +318,7 @@ def test_interrupted_deletion_is_finished_on_the_next_start(tmp_path, db):
 
 
 def test_broken_surrogates_from_a_pdf_can_be_stored(db):
-    text = _clean("a\ud835b \ud83d\ude00 中文")
+    text = valid_text("a\ud835b \ud83d\ude00 中文")
     assert text == "a\ufffdb 😀 中文"
     text.encode("utf-8")
 

@@ -122,6 +122,26 @@ def test_revocation_while_the_offer_is_processed(peers):
     asyncio.run(scenario())
 
 
+def test_connection_that_is_never_completed_is_dropped(peers):
+    async def scenario():
+        live, lost = Phone(), Phone()
+        await live.connect(peers)
+        peers._sessions["d"].created -= 1000
+        peers._drop_incomplete()
+        assert peers.is_online("d")                            # connected: age does not matter
+        await peers.accept_offer("d", await lost.offer())      # the answer never reaches the phone
+        peers._drop_incomplete()
+        assert "d" in peers._sessions                          # still within its time
+        peers._sessions["d"].created -= 1000
+        peers._drop_incomplete()
+        assert peers._sessions == {}
+        await peers.close_all()
+        await live.pc.close()
+        await lost.pc.close()
+
+    asyncio.run(scenario())
+
+
 def test_unusable_offer_leaves_nothing_behind(peers):
     async def scenario():
         with pytest.raises(Exception):

@@ -44,7 +44,10 @@ struct DocumentsView: View {
                             Text("共 \(indexedChunks) 個已索引段落。支援 PDF（需有文字層）、TXT、Markdown。")
                         }
                     }
-                    .refreshable { await load() }
+                    .refreshable {
+                        error = nil
+                        await load()
+                    }
                 }
             }
             .navigationTitle("文件")
@@ -129,6 +132,7 @@ struct DocumentsView: View {
     }
 
     private func delete(at offsets: IndexSet) {
+        error = nil
         let ids = offsets.map { documents[$0].id }
         Task {
             for id in ids {

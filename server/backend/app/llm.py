@@ -15,6 +15,7 @@ from typing import AsyncIterator
 import httpx
 
 from .config import Config
+from .text import valid_text
 
 
 class LLMError(Exception):
@@ -27,6 +28,18 @@ class Delta:
     reasoning: str = ""
     usage: dict | None = None
     finish_reason: str | None = None
+
+
+async def _lines(resp: httpx.Response) -> AsyncIterator[str]:
+    """Lines ending in \\n only. httpx's aiter_lines() also splits at U+2028, U+2029 and U+0085, which
+    may appear inside the JSON of an event: the event would be cut in two and its text lost."""
+    rest = ""
+    async for text in resp.aiter_text():
+        *lines, rest = (rest + text).split("\n")
+        for line in lines:
+            yield line
+    if rest:
+        yield rest
 
 
 class LLMClient:
@@ -88,7 +101,7 @@ class LLMClient:
         if resp.status_code != 200:
             raise LLMError(f"inference API returned {resp.status_code}: {resp.text[:500]}")
         try:
-            return resp.json()["choices"][0]["message"].get("content") or ""
+            return valid_text(resp.json()["choices"][0]["message"].get("content") or "")
         except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise LLMError(f"unexpected completion response: {exc}") from exc
 
@@ -113,7 +126,7 @@ class LLMClient:
                 if resp.status_code != 200:
                     detail = (await resp.aread()).decode("utf-8", "replace")[:500]
                     raise LLMError(f"inference API returned {resp.status_code}: {detail}")
-                async for line in resp.aiter_lines():
+                async for line in _lines(resp):
                     if not line.startswith("data:"):
                         continue
                     payload = line[5:].strip()
@@ -132,6 +145,7 @@ class LLMClient:
                         # Servers differ in the field name for thinking tokens.
                         delta.reasoning += d.get("reasoning_content") or d.get("reasoning") or ""
                         delta.finish_reason = choice.get("finish_reason") or delta.finish_reason
+                    delta.content, delta.reasoning = valid_text(delta.content), valid_text(delta.reasoning)
                     yield delta
         except httpx.HTTPError as exc:   # refused, timed out or cut off; some of these have no text
             raise LLMError(f"inference API connection failed: {str(exc) or type(exc).__name__}") from exc

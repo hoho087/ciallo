@@ -111,18 +111,24 @@ final class ChatViewModel {
             title = detail.conversation.title
             let page = detail.messages.map(ChatMessage.init)
             merge(page)
+            if let failed = failedSend, detail.messages.contains(where: { $0.clientId == failed.clientID }) {
+                // It did arrive; only the response was lost. The same text sent from now on is a new message.
+                failedSend = nil
+                if input == failed.text { input = "" }
+            }
             if !loadedOnce {             // later refreshes must not move the cursor back to the newest page
                 loadedOnce = true
                 hasOlder = detail.hasMore ?? false
                 olderCursor = detail.nextBefore
             }
             error = nil
-            // An answer still generating on the server whose stream we are not receiving
-            // (we reconnected mid-answer): poll until it finishes.
-            if needsPolling { startPolling() }
         } catch {
             self.error = error.localizedDescription
         }
+        // An answer still generating on the server whose stream we are not receiving (we reconnected
+        // mid-answer): poll until it finishes. Also after a failed load, which would otherwise leave
+        // the answer "streaming" and the composer locked.
+        if needsPolling, subscription != nil { startPolling() }
     }
 
     /// Fetch the page before the oldest loaded message.

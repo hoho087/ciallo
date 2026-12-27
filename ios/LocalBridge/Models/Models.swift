@@ -51,6 +51,7 @@ struct MessageDTO: Decodable {
     let ragStatus: String?      // nil (RAG off) | ok | empty | error
     let ragError: String?
     let ragTrace: [RetrievalStep]?  // rounds of the retrieval loop (empty when RAG was off)
+    let clientId: String?       // the id this or another device gave the message when sending it
     let truncated: Bool?        // set by the server when one message alone exceeded the page budget
     let createdAt: Int64
 }
