@@ -27,9 +27,10 @@ jobs:
         with:
           python-version: "3.12"
       # The unit tests cover crypto, pairing, TURN credentials, JSON-RPC, chunking, the
-      # vector index, the retrieval loop, chat and signaling (fake model, socket, retriever). torch/BGE and
-      # WebRTC are not needed: the embedder loads sentence-transformers lazily.
-      - run: pip install cryptography==51.0.1 numpy==2.5.5 faiss-cpu==1.16.1 httpx==0.29.0 fastapi==0.168.0 pytest
+      # vector index, the retrieval loop, chat, signaling and the CLI, with fakes for the model
+      # and the network. torch/BGE is not needed: the embedder loads it lazily. aiortc is only
+      # imported, no WebRTC connection is made.
+      - run: pip install cryptography==51.0.1 numpy==2.5.5 faiss-cpu==1.16.1 httpx==0.29.0 fastapi==0.168.0 aiortc==1.17.2 aioice==0.15.1 pytest
       - run: python -m pytest -q
 
   ios:
