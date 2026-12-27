@@ -31,7 +31,8 @@ final class RPCClient {
     func attach(_ link: PeerLink) {
         self.link = link
         link.onMessage = { [weak self] data in
-            Task { @MainActor in self?.receive(data) }
+            // The main queue is first in, first out: streamed pieces must be applied in order.
+            DispatchQueue.main.async { MainActor.assumeIsolated { self?.receive(data) } }
         }
     }
 

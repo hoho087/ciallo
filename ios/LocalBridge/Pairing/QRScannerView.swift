@@ -5,9 +5,8 @@ import VisionKit
 struct QRScannerView: UIViewControllerRepresentable {
     let onCode: (String) -> Void
 
-    static var isSupported: Bool {
-        DataScannerViewController.isSupported && DataScannerViewController.isAvailable
-    }
+    static var isSupported: Bool { DataScannerViewController.isSupported }
+    static var isAvailable: Bool { DataScannerViewController.isAvailable }      // needs camera permission
 
     func makeUIViewController(context: Context) -> DataScannerViewController {
         let scanner = DataScannerViewController(

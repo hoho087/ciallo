@@ -3,6 +3,7 @@ import SwiftUI
 @main
 struct LocalBridgeApp: App {
     @State private var app = AppModel()
+    @State private var alreadyPaired = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
@@ -10,7 +11,14 @@ struct LocalBridgeApp: App {
             RootView()
                 .environment(app)
                 .onOpenURL { url in
-                    if url.scheme == "localbridge" { app.pendingPairingURI = url.absoluteString }
+                    guard url.scheme == "localbridge" else { return }
+                    // Any web page can open such a link: do not keep it around for a later pairing.
+                    if app.record == nil { app.pendingPairingURI = url.absoluteString } else { alreadyPaired = true }
+                }
+                .alert("此裝置已經配對", isPresented: $alreadyPaired) {
+                    Button("好", role: .cancel) {}
+                } message: {
+                    Text("若要改連另一台主機，請先到「連線」頁解除本機配對，再開啟配對連結。")
                 }
         }
         .onChange(of: scenePhase) { _, phase in

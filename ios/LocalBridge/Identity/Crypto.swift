@@ -26,9 +26,13 @@ enum SignContext {
     static let sdp = "LB-SDP-v1"
 }
 
-/// "context\nfield1\nfield2..." as UTF-8. Only the last field may contain newlines (the SDP).
-func signedMessage(_ context: String, _ fields: String...) -> Data {
-    Data(([context] + fields).joined(separator: "\n").utf8)
+/// "context\nfield1\nfield2..." as UTF-8. Only the last field may contain newlines (the SDP): a line
+/// break in another one, such as a nonce supplied by the relay, would move the field boundaries and
+/// make the signature valid for a different message.
+func signedMessage(_ context: String, _ fields: String...) throws -> Data {
+    // Compare bytes: Swift treats "\r\n" as a single Character, different from "\n".
+    guard fields.dropLast().allSatisfy({ !$0.utf8.contains(0x0A) }) else { throw CryptoError.malformedField }
+    return Data(([context] + fields).joined(separator: "\n").utf8)
 }
 
 func sha256Hex(_ data: Data) -> String {
@@ -47,11 +51,13 @@ func keyFingerprint(_ publicKeyX963: Data) -> String {
 enum CryptoError: LocalizedError {
     case accessControl
     case badKey
+    case malformedField
 
     var errorDescription: String? {
         switch self {
         case .accessControl: return "無法建立 Secure Enclave 存取控制"
         case .badKey: return "裝置金鑰損毀"
+        case .malformedField: return "收到格式異常的資料，已拒絕簽章"
         }
     }
 }

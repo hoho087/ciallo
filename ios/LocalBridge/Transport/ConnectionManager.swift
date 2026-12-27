@@ -45,6 +45,7 @@ final class ConnectionManager {
     @ObservationIgnored private var probeTask: Task<Void, Never>?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var lastPath: String?
+    @ObservationIgnored private var attemptStarted = Date.distantPast
 
     var isConnected: Bool { state == .connected }
 
@@ -70,7 +71,9 @@ final class ConnectionManager {
     func resume() {
         guard record != nil else { return }
         switch state {
-        case .connecting: return
+        case .connecting:
+            // Suspended in the middle of an attempt: its timers stood still, so do not wait for them.
+            if Date().timeIntervalSince(attemptStarted) > 10 { reconnectNow(reason: "回到前景") }
         case .connected: probe()
         default: reconnectNow(reason: "回到前景")
         }
@@ -126,6 +129,7 @@ final class ConnectionManager {
     private func connectOnce() async throws {
         guard let record else { throw LinkError.closed }
         let started = Date()
+        attemptStarted = started
         state = .connecting("信令：驗證身分")
 
         let signaling = SignalingClient(baseURL: record.serverURL)
@@ -137,9 +141,14 @@ final class ConnectionManager {
         guard challenge["type"] as? String == "challenge", let nonce = challenge["nonce"] as? String else {
             throw LinkError.protocolError("expected challenge")
         }
+        // The nonce is not authenticated and goes into everything signed below: accept base64url only.
+        let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_".utf8)
+        guard (16...64).contains(nonce.utf8.count), nonce.utf8.allSatisfy(allowed.contains) else {
+            throw LinkError.protocolError("malformed nonce")
+        }
         try await signaling.send([
             "type": "auth", "device_id": record.deviceID,
-            "sig": try record.key.signB64(signedMessage(SignContext.auth, nonce, record.deviceID)),
+            "sig": try record.key.signB64(try signedMessage(SignContext.auth, nonce, record.deviceID)),
         ])
         let auth = try await signaling.receive(timeout: 10, waitingFor: "驗證結果")
         try Task.checkCancellation()
@@ -156,7 +165,7 @@ final class ConnectionManager {
         try Task.checkCancellation()
         try await signaling.send([
             "type": "offer", "sdp": offer,
-            "sig": try record.key.signB64(signedMessage(SignContext.sdp, nonce, "offer", offer)),
+            "sig": try record.key.signB64(try signedMessage(SignContext.sdp, nonce, "offer", offer)),
         ])
 
         // 3. answer, accepted only with a valid signature from the pinned server key.
@@ -166,7 +175,7 @@ final class ConnectionManager {
         try Task.checkCancellation()
         guard answer["type"] as? String == "answer", let answerSDP = answer["sdp"] as? String,
               let answerSig = answer["sig"] as? String else { throw LinkError.protocolError("expected answer") }
-        let signed = signedMessage(SignContext.sdp, nonce, "answer", sha256Hex(Data(offer.utf8)), answerSDP)
+        let signed = try signedMessage(SignContext.sdp, nonce, "answer", sha256Hex(Data(offer.utf8)), answerSDP)
         guard verifyServerSignature(publicKeyX963: record.serverPublicKey, message: signed, signatureB64: answerSig) else {
             throw LinkError.answerSignatureInvalid
         }

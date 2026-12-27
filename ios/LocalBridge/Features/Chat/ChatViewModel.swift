@@ -41,10 +41,10 @@ struct ChatMessage: Identifiable, Equatable {
         createdAt = dto.createdAt
     }
 
-    init(id: String, role: String, content: String, status: String, rag: RAGState = .off) {
+    init(id: String, role: String, content: String, status: String, rag: RAGState = .off, createdAt: Int64) {
         self.id = id; self.role = role; self.content = content; reasoning = ""
         sources = []; self.status = status; error = nil; self.rag = rag; trace = []; truncated = false
-        createdAt = Int64(Date().timeIntervalSince1970 * 1000)
+        self.createdAt = createdAt
     }
 }
 
@@ -172,15 +172,17 @@ final class ChatViewModel {
                 await load()
                 return
             }
-            messages.append(ChatMessage(id: result.userMessageId, role: "user", content: text, status: "done"))
+            let sentAt = result.createdAt ?? Int64(Date().timeIntervalSince1970 * 1000)
+            messages.append(ChatMessage(id: result.userMessageId, role: "user", content: text, status: "done",
+                                        createdAt: sentAt))
             messages.append(ChatMessage(id: result.messageId, role: "assistant", content: "", status: "streaming",
-                                        rag: useRAG ? .pending : .off))
+                                        rag: useRAG ? .pending : .off, createdAt: sentAt + 1))
             error = nil
             live.insert(result.messageId)
             // Notifications can overtake the send() continuation on the main actor; replay them.
             for (method, params) in early.removeValue(forKey: result.messageId) ?? [] { handle(method, params) }
         } catch {
-            input = text
+            input = input.isEmpty ? text : text + "\n" + input     // keep what was typed meanwhile
             failedSend = (text, clientID)
             self.error = error.localizedDescription
         }
@@ -239,6 +241,7 @@ final class ChatViewModel {
                   let i = messages.firstIndex(where: { $0.id == d.messageId }) else { return }
             messages[i].status = d.status
             messages[i].error = d.error
+            if messages[i].rag == .pending { messages[i].rag = .off }     // ended before retrieval did
             live.remove(id)
         default:
             break

@@ -8,6 +8,8 @@ import json
 
 import httpx
 import pytest
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 
 from app.config import Config
 from app.db import Database
@@ -15,7 +17,8 @@ from app.llm import Delta, LLMClient, LLMError
 from app.rag.extract import extract_pages
 from app.rag.retriever import Source
 from app.services.chat import ChatService
-from app.signaling import handle_signaling
+from app.identity import CTX_SDP, signed_message, verify
+from app.signaling import SignalingError, _check_offer_text, handle_signaling
 
 
 class FakeSession:
@@ -158,6 +161,28 @@ def test_malformed_frame_gets_an_error_instead_of_a_crash():
         ws = FakeSocket(exc)
         asyncio.run(handle_signaling(ws, None))
         assert ws.sent[-1]["code"] == "bad_request" and ws.closed == 4400
+
+
+SDP = "v=0\r\no=- 1 2 IN IP4 127.0.0.1\r\ns=-\r\nt=0 0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=mid:0\r\n"
+
+
+def test_signature_cannot_be_moved_to_an_sdp_from_the_relay():
+    # The relay gives the phone the nonce N + "\\noffer\\n" + <its SDP>; an old app signs it as is.
+    key = ec.generate_private_key(ec.SECP256R1())
+    public = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    signed_by_phone = "\n".join((CTX_SDP, "N\noffer\n" + SDP, "offer", SDP)).encode()
+    signature = key.sign(signed_by_phone, ec.ECDSA(hashes.SHA256()))
+    forged = SDP + "\noffer\n" + SDP
+    assert verify(public, signed_message(CTX_SDP, "N", "offer", forged), signature)      # the signature does fit
+    with pytest.raises(SignalingError):
+        _check_offer_text(forged)                                                         # so the text must not
+
+
+def test_only_a_single_plain_sdp_is_accepted():
+    assert _check_offer_text(SDP) == SDP
+    for bad in (None, 5, "", "x" * 70_000, SDP + SDP, SDP + "offer\n", SDP + "\n", SDP + "m=audio 9 UDP x\r\n"):
+        with pytest.raises(SignalingError):
+            _check_offer_text(bad)
 
 
 @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "big5"])

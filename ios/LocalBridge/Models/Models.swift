@@ -67,6 +67,7 @@ struct SendResult: Decodable {
     let conversationId: String
     let userMessageId: String
     let messageId: String
+    let createdAt: Int64?               // of the user message, by the server's clock like all history
     let duplicate: Bool?                // the server already had this message (it was sent again)
 }
 struct CancelResult: Decodable { let cancelled: Bool }

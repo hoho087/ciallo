@@ -12,6 +12,7 @@ from app.config import Config
 from app.db import Database
 from app.peer import PeerManager
 from app.rpc import Dispatcher
+from app.signaling import _check_offer_text
 
 
 @pytest.fixture
@@ -30,6 +31,7 @@ def test_offer_is_treated_as_carrying_every_candidate(peers, explicit_end):
         await phone.setLocalDescription(await phone.createOffer())
         sdp = phone.localDescription.sdp
         assert "a=end-of-candidates" in sdp
+        assert _check_offer_text(sdp) == sdp                  # a real offer passes the signaling check
         if not explicit_end:                                  # what libwebrtc sends
             sdp = sdp.replace("a=end-of-candidates\r\n", "")
         answer = await peers.accept_offer("d", sdp)

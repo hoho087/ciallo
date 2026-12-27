@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import re
 import secrets
 from typing import TYPE_CHECKING
 
@@ -57,6 +58,24 @@ def _check_sig(public_key: bytes, message: bytes, sig_b64u: object) -> None:
         raise SignalingError("bad_request", "malformed signature")
     if not verify(public_key, message, signature):
         raise SignalingError("bad_signature", "signature does not verify", 4401)
+
+
+def _check_offer_text(offer: object) -> str:
+    """Accept only text that is one plain SDP.
+
+    The phone signs "context, nonce, kind, SDP" joined by newlines, and the nonce reaches it through
+    an untrusted relay. A nonce with line breaks could move the field boundaries, so that the phone's
+    signature also covers an SDP written by the relay. Such an "SDP" necessarily contains the line
+    "offer", which is not of the form <letter>=<value>. (The app also refuses such a nonce.)
+    """
+    if not isinstance(offer, str) or len(offer.encode()) > MAX_SDP_BYTES:
+        raise SignalingError("bad_request", "missing or oversized sdp")
+    lines = offer.removesuffix("\n").split("\n")
+    if (not all(re.match(r"[a-z]=", line) for line in lines)
+            or sum(line.startswith("v=") for line in lines) != 1
+            or sum(line.startswith("m=") for line in lines) != 1):
+        raise SignalingError("bad_request", "malformed sdp")
+    return offer
 
 
 def _load_device(ctx: "AppContext", device_id: object):
@@ -107,9 +126,7 @@ async def handle_signaling(ws: WebSocket, ctx: "AppContext") -> None:
             if kind == "ping":
                 await ws.send_json({"type": "pong", "server_time": now_ms()})
             elif kind == "offer":
-                offer = msg.get("sdp")
-                if not isinstance(offer, str) or len(offer.encode()) > MAX_SDP_BYTES:
-                    raise SignalingError("bad_request", "missing or oversized sdp")
+                offer = _check_offer_text(msg.get("sdp"))
                 device = _load_device(ctx, device_id)   # re-check: it may have been revoked meanwhile
                 _check_sig(device["public_key"], signed_message(CTX_SDP, nonce, "offer", offer), msg.get("sig"))
 

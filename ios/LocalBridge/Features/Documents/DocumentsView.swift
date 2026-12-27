@@ -9,6 +9,7 @@ struct DocumentsView: View {
     @State private var importing = false
     @State private var upload: UploadProgress?
     @State private var error: String?
+    @State private var loadError: String?       // separate: a successful refresh clears only this one
     @State private var subscription: UUID?
 
     struct UploadProgress { var filename: String; var fraction: Double; var stage: String }
@@ -31,7 +32,7 @@ struct DocumentsView: View {
                                 }
                             }
                         }
-                        if let error {
+                        if let error = error ?? loadError {
                             Section { Text(error).foregroundStyle(.red) }
                         }
                         Section {
@@ -80,8 +81,9 @@ struct DocumentsView: View {
             let list = try await app.rpc.call("documents.list", as: DocumentList.self)
             documents = list.documents
             indexedChunks = list.indexedChunks
+            loadError = nil
         } catch {
-            self.error = error.localizedDescription
+            loadError = error.localizedDescription
         }
     }
 

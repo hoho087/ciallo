@@ -59,7 +59,7 @@ enum PairingService {
     static func pair(_ uri: PairingURI, deviceName: String) async throws -> PairingRecord {
         let key = try DeviceKey.generate()
         let publicKey = B64URL.encode(try key.publicKeyX963())
-        let signature = try key.signB64(signedMessage(SignContext.pair, uri.token, publicKey))
+        let signature = try key.signB64(try signedMessage(SignContext.pair, uri.token, publicKey))
 
         var request = URLRequest(url: uri.serverURL.appending(path: "api/pair"))
         request.httpMethod = "POST"
@@ -80,7 +80,7 @@ enum PairingService {
             throw PairingError.server(code: "http_\(http.statusCode)", message: "HTTP \(http.statusCode)")
         }
         let body = try decoder.decode(Response.self, from: data)
-        let paired = signedMessage(SignContext.paired, body.deviceId, publicKey)
+        let paired = try signedMessage(SignContext.paired, body.deviceId, publicKey)
         guard verifyServerSignature(publicKeyX963: uri.serverPublicKey, message: paired,
                                     signatureB64: body.serverSignature) else {
             throw PairingError.serverSignatureInvalid

@@ -124,10 +124,11 @@ class ChatService:
                 raise RpcError(INVALID_PARAMS, "client_id must have 1 to 64 characters")
             # Sent again because the connection broke before the first response arrived.
             sent = {r["role"]: r for r in self.db.all(
-                "SELECT id, conversation_id, role FROM messages WHERE client_id = ?", (client_id,))}
+                "SELECT id, conversation_id, role, created_at FROM messages WHERE client_id = ?", (client_id,))}
             if sent:
                 return {"conversation_id": sent["user"]["conversation_id"], "user_message_id": sent["user"]["id"],
-                        "message_id": sent["assistant"]["id"], "duplicate": True}
+                        "message_id": sent["assistant"]["id"], "created_at": sent["user"]["created_at"],
+                        "duplicate": True}
 
         now = now_ms()
         user_message_id, message_id = new_id(), new_id()
@@ -160,7 +161,7 @@ class ChatService:
         self._running[message_id] = (conversation_id, task)
         task.add_done_callback(lambda _t: self._running.pop(message_id, None))
         return {"conversation_id": conversation_id, "user_message_id": user_message_id, "message_id": message_id,
-                "duplicate": False}
+                "created_at": now, "duplicate": False}
 
     async def cancel(self, session: Session, params: dict) -> dict:
         message_id = param(params, "message_id", str)

@@ -1,3 +1,4 @@
+import AVFoundation
 import SwiftUI
 
 struct PairingView: View {
@@ -30,7 +31,7 @@ struct PairingView: View {
 
                 Section {
                     Button {
-                        showScanner = true
+                        Task { await openScanner() }
                     } label: {
                         Label("掃描 QR Code", systemImage: "qrcode.viewfinder")
                     }
@@ -72,6 +73,16 @@ struct PairingView: View {
             .onAppear(perform: consumePending)
             .onChange(of: app.pendingPairingURI) { _, _ in consumePending() }
         }
+    }
+
+    private func openScanner() async {
+        // The scanner reports itself unavailable until camera access has been granted.
+        guard await AVCaptureDevice.requestAccess(for: .video), QRScannerView.isAvailable else {
+            error = "無法使用相機。請到「設定」允許相機權限，或改用貼上連結。"
+            return
+        }
+        error = nil
+        showScanner = true
     }
 
     private func consumePending() {
