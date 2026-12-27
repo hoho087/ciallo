@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,7 +30,10 @@ def extract_pages(path: Path) -> list[Page]:
 
 def _read_text(path: Path) -> str:
     raw = path.read_bytes()
-    for encoding in ("utf-8-sig", "utf-16", "big5", "gb18030"):
+    # UTF-16 only with a byte order mark: almost any short Big5/GB text also decodes as UTF-16,
+    # without an error, into unrelated characters.
+    has_bom = raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE))
+    for encoding in ("utf-8-sig", *(("utf-16",) if has_bom else ()), "big5", "gb18030"):
         try:
             return raw.decode(encoding)
         except UnicodeDecodeError:

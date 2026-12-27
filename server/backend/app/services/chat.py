@@ -205,8 +205,9 @@ class ChatService:
                     log.exception("retrieval failed")
                     rag_status, rag_error = RAG_ERROR, f"{type(exc).__name__}: {exc}"[:300]
                 self.db.execute(
-                    "UPDATE messages SET rag_status = ?, rag_error = ?, rag_trace_json = ? WHERE id = ?",
+                    "UPDATE messages SET rag_status = ?, rag_error = ?, sources_json = ?, rag_trace_json = ? WHERE id = ?",
                     (rag_status, rag_error,
+                     json.dumps([s.to_dict() for s in sources], ensure_ascii=False) if sources else None,
                      json.dumps([s.to_dict() for s in trace], ensure_ascii=False) if trace else None, message_id))
                 session.notify("chat.sources", {
                     "message_id": message_id,

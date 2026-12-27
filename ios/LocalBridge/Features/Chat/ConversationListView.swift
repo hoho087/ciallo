@@ -11,11 +11,20 @@ struct ConversationListView: View {
             Group {
                 if !app.connection.isConnected && conversations.isEmpty {
                     NotConnectedView()
+                } else if let error, conversations.isEmpty {
+                    ContentUnavailableView {
+                        Label("無法載入對話", systemImage: "exclamationmark.triangle")
+                    } description: {
+                        Text(error)
+                    } actions: {
+                        Button("重試") { Task { await load() } }
+                    }
                 } else if conversations.isEmpty {
                     ContentUnavailableView("還沒有對話", systemImage: "bubble.left",
                                            description: Text("點右上角開始新對話"))
                 } else {
                     List {
+                        if let error { Section { Text(error).font(.footnote).foregroundStyle(.red) } }
                         ForEach(conversations) { c in
                             NavigationLink(value: ChatRoute(conversationID: c.id)) {
                                 VStack(alignment: .leading, spacing: 4) {
@@ -54,6 +63,7 @@ struct ConversationListView: View {
         guard app.connection.isConnected else { return }
         do {
             conversations = try await app.rpc.call("conversations.list", ["limit": 100], as: ConversationList.self).conversations
+            error = nil
         } catch {
             self.error = error.localizedDescription
         }
@@ -63,7 +73,12 @@ struct ConversationListView: View {
         let ids = offsets.map { conversations[$0].id }
         conversations.remove(atOffsets: offsets)
         Task {
-            for id in ids { _ = try? await app.rpc.call("conversations.delete", ["id": id], as: OKResult.self) }
+            do {
+                for id in ids { _ = try await app.rpc.call("conversations.delete", ["id": id], as: OKResult.self) }
+            } catch {
+                await load()                      // show again what was not deleted
+                self.error = "刪除失敗：\(error.localizedDescription)"
+            }
         }
     }
 }

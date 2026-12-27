@@ -62,12 +62,14 @@ class VectorIndex:
         if not ids:
             return
         with self._lock:
-            if self._index is None:
+            if self._index is None or self._index.ntotal == 0:
+                # New, or emptied by deleting every document: nothing ties it to the previous model.
                 self._index = faiss.IndexIDMap2(faiss.IndexFlatIP(vectors.shape[1]))
+                self.built_with = self.signature
             if vectors.shape[1] != self._index.d:
                 raise ValueError(
                     f"embedding dimension {vectors.shape[1]} does not match index dimension {self._index.d}; "
-                    "the embedding model changed — delete faiss.index and re-upload documents"
+                    "the embedding model changed — run `python -m app.cli reindex`"
                 )
             self._index.add_with_ids(vectors, np.asarray(ids, dtype=np.int64))
 
@@ -81,6 +83,11 @@ class VectorIndex:
         with self._lock:
             if self._index is None or self._index.ntotal == 0:
                 return []
+            if query.shape[-1] != self._index.d:
+                raise ValueError(
+                    f"query dimension {query.shape[-1]} does not match index dimension {self._index.d}; "
+                    "the embedding model changed — run `python -m app.cli reindex`"
+                )
             scores, ids = self._index.search(query.reshape(1, -1).astype(np.float32), min(k, self._index.ntotal))
         return [(int(i), float(s)) for i, s in zip(ids[0], scores[0]) if i != -1]
 

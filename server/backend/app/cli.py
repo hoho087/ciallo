@@ -107,6 +107,12 @@ def cmd_reindex(cfg: Config, db: Database, identity: ServerIdentity, args) -> in
     embedder = Embedder(cfg.embed_model, cfg.embed_query_prefix)
     rows = db.all("""SELECT c.id, c.text FROM chunks c JOIN documents d ON d.id = c.document_id
                      WHERE d.status = 'ready' ORDER BY c.id""")
+    if not rows:
+        # Nothing to embed: drop the old index so the next document starts one with the current model.
+        for old in (cfg.index_path, cfg.index_path.with_name(cfg.index_path.name + ".json")):
+            old.unlink(missing_ok=True)
+        print("No indexed documents; the vector index is now empty.")
+        return 0
     print(f"Re-embedding {len(rows)} chunks with {embedder.signature}")
     work = cfg.index_path.with_name(cfg.index_path.name + ".rebuild")
     for leftover in (work, work.with_name(work.name + ".json")):
@@ -132,7 +138,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
 
     p = sub.add_parser("pair", help="create a one-time pairing QR code")
-    p.add_argument("--name", default="", help="label for the device (shown in the device list)")
+    p.add_argument("--name", default="", help="name in the device list (default: the name the phone sends)")
     p.add_argument("--ttl", type=int, default=DEFAULT_TTL_SECONDS, help="token lifetime in seconds")
     p.add_argument("--show-uri", action="store_true", help="also print the URI as text")
     p.set_defaults(func=cmd_pair)

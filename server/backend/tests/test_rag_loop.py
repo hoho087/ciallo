@@ -127,6 +127,37 @@ def test_rounds_zero_is_single_shot_without_model_calls():
     assert llm.calls == [] and retr.queries == ["f1 interface"] and sources
 
 
+def test_expand_in_an_unexpected_shape_never_breaks_retrieval():
+    for expand in (1, True, None, "1", {"a": 1}, [True, "1", 99, 1.5]):
+        llm = FakeLLM({"queries": []}, {"enough": False, "queries": [], "expand": expand}, {"enough": True})
+        sources, _ = run(RetrievalLoop(llm, FakeRetriever(DOCS), max_rounds=3).run("split", [], "m"))
+        assert sources, expand
+
+
+def _numbered(n: int) -> dict[str, list[str]]:
+    return {"d": [f"word{i} " + f"text {i} " * 20 for i in range(n)]}
+
+
+def _assert_disjoint(sources):
+    covered = [o for s in sources for o in range(s.ords[0], s.ords[1] + 1)]
+    assert len(covered) == len(set(covered)), [s.ords for s in sources]
+
+
+def test_expanding_neighbouring_passages_does_not_repeat_text():
+    llm = FakeLLM({"queries": []}, {"enough": False, "queries": [], "expand": [1, 2]})
+    sources, _ = run(RetrievalLoop(llm, FakeRetriever(_numbered(9)), max_rounds=2).run("word2 word4", [], "m"))
+    assert sorted(s.ords for s in sources) == [(1, 3), (4, 5)]
+    _assert_disjoint(sources)
+
+
+def test_hit_inside_an_expanded_passage_is_not_added_again():
+    llm = FakeLLM({"queries": []}, {"enough": False, "expand": [1]}, {"enough": False, "expand": [1]},
+                  {"enough": False, "queries": ["word6"]})
+    sources, steps = run(RetrievalLoop(llm, FakeRetriever(_numbered(9)), max_rounds=4).run("word4", [], "m"))
+    assert [s.ords for s in sources] == [(2, 6)]
+    assert steps[-1].queries == ["word6"] and steps[-1].added == 0
+
+
 def test_adjacent_chunks_merge_and_caps_apply():
     retr = FakeRetriever({"d": ["a x", "b x", "c x", "d x", "e x"]})
     llm = FakeLLM({"queries": []})

@@ -12,7 +12,7 @@ enum LinkError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .timeout(let what): return "逾時：\(what)"
-        case .revoked: return "此裝置已被撤銷授權"
+        case .revoked: return "伺服器回報此裝置未獲授權（已撤銷或不存在）"
         case .server(let msg): return "伺服器錯誤：\(msg)"
         case .protocolError(let msg): return "信令協定錯誤：\(msg)"
         case .answerSignatureInvalid: return "answer 簽章驗證失敗，可能遭到中間人竄改，已中止連線"
@@ -76,6 +76,8 @@ final class SignalingClient {
         }
         if obj["type"] as? String == "error" {
             let code = obj["code"] as? String ?? "error"
+            // Not signed, so it may come from the relay instead of the home server: the caller must
+            // not delete anything because of it.
             if code == "revoked" || code == "unknown_device" { throw LinkError.revoked }
             throw LinkError.server("\(code): \(obj["message"] as? String ?? "")")
         }

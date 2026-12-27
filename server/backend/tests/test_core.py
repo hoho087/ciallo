@@ -128,6 +128,23 @@ def test_wrong_device_signature_rejected(db, identity):
     _pair(db, identity, token, key, pub)
 
 
+def test_name_given_on_the_host_wins_over_the_phone(db, identity):
+    named = _pair(db, identity, create_token(db, "My phone"), *device_key(), name="iPhone")
+    unnamed = _pair(db, identity, create_token(db), *device_key(), name="iPhone")
+    names = {r["id"]: r["name"] for r in db.all("SELECT id, name FROM devices")}
+    assert names[named.device_id] == "My phone" and names[unnamed.device_id] == "iPhone"
+
+
+def test_malformed_token_is_a_bad_request(db, identity):
+    key, pub = device_key()
+    pub_b64 = b64u_encode(pub)
+    for token in ("中文", "a\nb"):
+        with pytest.raises(PairingError) as exc:
+            redeem(db, identity, token=token, device_name="x", public_key_b64u=pub_b64,
+                   signature_b64u=sign(key, "\n".join((CTX_PAIR, token, pub_b64)).encode()))
+        assert exc.value.code == "bad_request"
+
+
 def test_token_not_stored_in_clear(db, identity):
     token = create_token(db)
     stored = [r["token_hash"] for r in db.all("SELECT token_hash FROM pairing_tokens")]
@@ -251,6 +268,14 @@ def test_single_oversized_message_is_truncated_not_dropped():
     page, more = page_messages([huge], limit=40)
     assert len(page) == 1 and page[0]["truncated"] is True
     assert encoded_size(page[0]) <= 160 * 1024
+
+
+def test_truncation_fits_whatever_the_text_is():
+    for text in ("word " * 120_000, "字" * 300_000, '"\n' * 200_000, "😀" * 100_000):
+        for field in ("reasoning", "content"):
+            page, _ = page_messages([_msg(1) | {field: text}], limit=40)
+            assert page[0]["truncated"] is True
+            assert 150 * 1024 < encoded_size(page[0]) <= 160 * 1024      # fits, without cutting too much
 
 
 def test_rpc_response_over_limit_becomes_error():

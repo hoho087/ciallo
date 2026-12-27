@@ -113,6 +113,18 @@ def _strings(value, limit: int) -> list[str]:
     return [v[:300] for v in out if v][:limit]
 
 
+def _numbers(value, highest: int, limit: int) -> list[int]:
+    """Passage numbers from a model reply: a list, or a bare number; anything else is ignored."""
+    items = value if isinstance(value, list) else [value]
+    out: list[int] = []
+    for v in items:
+        if isinstance(v, str) and v.strip().isdecimal():
+            v = int(v)
+        if isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= highest and v not in out:
+            out.append(v)
+    return out[:limit]
+
+
 def _key(query: str) -> str:
     return re.sub(r"[\W_]+", "", query.lower())
 
@@ -173,7 +185,7 @@ class RetrievalLoop:
             if decision.get("enough") is True:
                 break
             new_queries = self._fresh(_strings(decision.get("queries"), 3), searched, limit=3)
-            wanted = [n for n in decision.get("expand") or [] if isinstance(n, int) and 1 <= n <= len(selected)][:2]
+            wanted = _numbers(decision.get("expand"), highest=len(selected), limit=2)
             if not new_queries and not wanted:
                 break
             added = await self._search(new_queries, pool)
@@ -231,7 +243,7 @@ class RetrievalLoop:
         added = 0
         for q in queries:
             for s in await self.retriever.search(q):
-                held = pool.get(s.chunk_id)
+                held = pool.get(s.chunk_id) or self._covering(pool, s.document_id, s.ords)
                 if held is None:
                     pool[s.chunk_id] = s
                     added += 1
@@ -239,11 +251,25 @@ class RetrievalLoop:
                     held.score = s.score
         return added
 
+    @staticmethod
+    def _covering(pool: dict[int, Source], document_id: str, ords: tuple[int, int]) -> Source | None:
+        """The passage in the pool that already contains these chunks, if any."""
+        for s in pool.values():
+            if s.document_id == document_id and s.ords[0] <= ords[0] and ords[1] <= s.ords[1]:
+                return s
+        return None
+
     def _expand(self, source: Source, pool: dict[int, Source]) -> bool:
+        """Grow a passage by the chunk before and after it. Passages in the pool never overlap,
+        so text already held by another expanded passage is not read a second time."""
         if len(source.text) >= MAX_PASSAGE_CHARS:
             return False
         first, last = source.ords
-        rows = self.retriever.neighbors(source.document_id, first - 1, last + 1)
+        outer = self._covering(pool, source.document_id, source.ords)
+        if outer is not None and outer.ords != source.ords:
+            return False                     # absorbed by another expansion in this round
+        rows = [r for r in self.retriever.neighbors(source.document_id, first - 1, last + 1)
+                if first <= r["ord"] <= last or not self._held_by_expanded(pool, source.document_id, r["ord"])]
         if len(rows) <= last - first + 1:
             return False                     # nothing before or after
         text = rows[0]["text"]
@@ -258,6 +284,11 @@ class RetrievalLoop:
             if other is not None:
                 held.score = max(held.score, other.score)
         return True
+
+    @staticmethod
+    def _held_by_expanded(pool: dict[int, Source], document_id: str, ord_: int) -> bool:
+        return any(s.document_id == document_id and s.ords[0] < s.ords[1] and s.ords[0] <= ord_ <= s.ords[1]
+                   for s in pool.values())
 
     def _select(self, pool: dict[int, Source]) -> list[Source]:
         """Best passages: adjacent chunks of one document merged, a per-document cap, a total cap."""

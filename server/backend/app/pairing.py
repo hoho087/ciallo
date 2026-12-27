@@ -81,19 +81,20 @@ def redeem(
         public_key = b64u_decode(public_key_b64u)
         signature = b64u_decode(signature_b64u)
         load_public_key(public_key)
+        token_hash = _hash_token(token)
+        proof = signed_message(CTX_PAIR, token, public_key_b64u)
     except ValueError as exc:
-        raise PairingError("bad_request", f"malformed key or signature: {exc}") from exc
+        raise PairingError("bad_request", f"malformed token, key or signature: {exc}") from exc
 
     # The device proves it holds the private key for the public key it registers.
-    if not verify(public_key, signed_message(CTX_PAIR, token, public_key_b64u), signature):
+    if not verify(public_key, proof, signature):
         raise PairingError("bad_signature", "device signature does not verify")
 
-    name = (device_name or "").strip()[:MAX_DEVICE_NAME] or "iPhone"
     now = now_ms()
     device_id = new_id()
 
     with db.transaction():
-        row = db.one("SELECT * FROM pairing_tokens WHERE token_hash = ?", (_hash_token(token),))
+        row = db.one("SELECT * FROM pairing_tokens WHERE token_hash = ?", (token_hash,))
         if row is None:
             raise PairingError("invalid_token", "unknown pairing token")
         if row["used_at"] is not None:
@@ -103,9 +104,11 @@ def redeem(
         if db.one("SELECT 1 FROM devices WHERE public_key = ?", (public_key,)):
             raise PairingError("duplicate_key", "this device key is already registered")
 
+        # A name given to `cli pair --name` wins over the one the phone sends (often just "iPhone").
+        name = (row["name_hint"] or "").strip() or (device_name or "").strip() or "iPhone"
         db.execute(
             "INSERT INTO devices (id, name, public_key, created_at) VALUES (?, ?, ?, ?)",
-            (device_id, name, public_key, now),
+            (device_id, name[:MAX_DEVICE_NAME], public_key, now),
         )
         db.execute(
             "UPDATE pairing_tokens SET used_at = ?, device_id = ? WHERE token_hash = ?",

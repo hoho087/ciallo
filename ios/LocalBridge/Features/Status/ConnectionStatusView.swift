@@ -28,6 +28,10 @@ struct ConnectionStatusView: View {
                     if let error = connection.lastError, !connection.isConnected {
                         Text(error).font(.footnote).foregroundStyle(.red)
                     }
+                    if connection.state == .revoked {
+                        Text("若確實已撤銷此裝置，請解除本機配對後重新配對。這則回報沒有簽章，因此不會自動刪除配對資料；若你沒有撤銷過，可稍後重新連線。")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
                 }
 
                 if let stats = connection.stats {

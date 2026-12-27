@@ -22,14 +22,21 @@ def _shrink(message: dict, budget: int) -> dict:
     """Make one oversized message fit the budget: trim reasoning first, then content."""
     m = dict(message)
     for field in ("reasoning", "content"):
-        overflow = encoded_size(m) - budget
-        if overflow <= 0:
-            break
         text = m.get(field) or ""
-        keep = max(0, len(text) - overflow // 3 - 64)     # ≤3 bytes per char in UTF-8 (CJK)
-        if keep < len(text):
-            m[field] = text[:keep] + TRUNCATION_NOTE
-            m["truncated"] = True
+        if not text or encoded_size(m) <= budget:
+            continue
+        m["truncated"] = True
+        # Characters take 1 to 6 bytes once encoded (ASCII, CJK, JSON escapes), so the longest
+        # prefix that fits is searched for by its real size instead of being estimated.
+        room = budget - encoded_size(m | {field: ""})
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if encoded_size(text[:mid] + TRUNCATION_NOTE) - 2 <= room:    # 2 = the quotes
+                low = mid
+            else:
+                high = mid - 1
+        m[field] = text[:low] + TRUNCATION_NOTE
     return m
 
 

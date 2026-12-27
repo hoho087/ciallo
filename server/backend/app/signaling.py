@@ -70,6 +70,13 @@ def _load_device(ctx: "AppContext", device_id: object):
     return row
 
 
+async def _receive(ws: WebSocket) -> object:
+    try:
+        return await ws.receive_json()
+    except (ValueError, KeyError, TypeError):   # not JSON, or a binary frame (which has no text)
+        raise SignalingError("bad_request", "invalid JSON")
+
+
 async def handle_signaling(ws: WebSocket, ctx: "AppContext") -> None:
     await ws.accept()
     nonce = b64u_encode(secrets.token_bytes(24))
@@ -77,7 +84,7 @@ async def handle_signaling(ws: WebSocket, ctx: "AppContext") -> None:
     try:
         await ws.send_json({"type": "challenge", "v": 1, "nonce": nonce})
 
-        auth = await asyncio.wait_for(ws.receive_json(), AUTH_TIMEOUT_SECONDS)
+        auth = await asyncio.wait_for(_receive(ws), AUTH_TIMEOUT_SECONDS)
         if not isinstance(auth, dict) or auth.get("type") != "auth":
             raise SignalingError("bad_request", "expected auth")
         device = _load_device(ctx, auth.get("device_id"))
@@ -95,7 +102,7 @@ async def handle_signaling(ws: WebSocket, ctx: "AppContext") -> None:
         log.info("signaling: device %s authenticated", device_id)
 
         while True:
-            msg = await asyncio.wait_for(ws.receive_json(), IDLE_TIMEOUT_SECONDS)
+            msg = await asyncio.wait_for(_receive(ws), IDLE_TIMEOUT_SECONDS)
             kind = msg.get("type") if isinstance(msg, dict) else None
             if kind == "ping":
                 await ws.send_json({"type": "pong", "server_time": now_ms()})
@@ -123,7 +130,7 @@ async def handle_signaling(ws: WebSocket, ctx: "AppContext") -> None:
         await _send_error_and_close(ws, "timeout", "no message in time", 4408)
     except (WebSocketDisconnect, RuntimeError):
         pass   # client went away; the WebRTC connection, if any, lives on independently
-    except ValueError:   # receive_json on a non-JSON frame
+    except ValueError:   # malformed text inside a field, e.g. unpaired surrogates
         await _send_error_and_close(ws, "bad_request", "invalid JSON", 4400)
 
 

@@ -72,6 +72,11 @@ final class ChatViewModel {
     @ObservationIgnored private var subscription: UUID?
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var early: [String: [(String, Data)]] = [:]
+    @ObservationIgnored private var sending = false
+    /// Answers whose notifications we have received from the very first one. Only these are built
+    /// from the stream; any other answer in progress is shown from server snapshots (polling),
+    /// because a snapshot is up to a second old and stream pieces added to it would leave a gap.
+    @ObservationIgnored private var live: Set<String> = []
     @ObservationIgnored private var olderCursor: Int64?
 
     init(conversationID: String?) {
@@ -95,6 +100,8 @@ final class ChatViewModel {
     /// the newest page is merged in by id, so a refresh never throws away history the user scrolled to.
     func load() async {
         guard let rpc, let conversationID else { return }
+        // Called when the view (re)appears or the connection was replaced: pieces may have been missed.
+        live.removeAll()
         do {
             let detail = try await rpc.call("conversations.get", ["id": conversationID], as: ConversationDetail.self)
             title = detail.conversation.title
@@ -109,7 +116,7 @@ final class ChatViewModel {
             error = nil
             // An answer still generating on the server whose stream we are not receiving
             // (we reconnected mid-answer): poll until it finishes.
-            if isStreaming { startPolling() }
+            if needsPolling { startPolling() }
         } catch {
             self.error = error.localizedDescription
         }
@@ -145,7 +152,9 @@ final class ChatViewModel {
 
     func send() async {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let rpc, !text.isEmpty, !isStreaming else { return }
+        guard let rpc, !text.isEmpty, !isStreaming, !sending else { return }
+        sending = true
+        defer { sending = false; early.removeAll() }
         input = ""
         var params: [String: Any] = ["content": text, "use_rag": useRAG, "reasoning_effort": effort]
         if let conversationID { params["conversation_id"] = conversationID }
@@ -157,9 +166,9 @@ final class ChatViewModel {
             messages.append(ChatMessage(id: result.messageId, role: "assistant", content: "", status: "streaming",
                                         rag: useRAG ? .pending : .off))
             error = nil
+            live.insert(result.messageId)
             // Notifications can overtake the send() continuation on the main actor; replay them.
             for (method, params) in early.removeValue(forKey: result.messageId) ?? [] { handle(method, params) }
-            early.removeAll()
         } catch {
             input = text
             self.error = error.localizedDescription
@@ -171,13 +180,15 @@ final class ChatViewModel {
         _ = try? await rpc.call("chat.cancel", ["message_id": streaming.id], as: CancelResult.self)
     }
 
+    private var needsPolling: Bool { messages.contains { $0.status == "streaming" && !live.contains($0.id) } }
+
     private func startPolling() {
         pollTask?.cancel()
         pollTask = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1.5))
                 guard let self, !Task.isCancelled else { return }
-                guard self.isStreaming else { return }
+                guard self.needsPolling else { return }
                 await self.load()
             }
         }
@@ -187,9 +198,14 @@ final class ChatViewModel {
 
     private func handle(_ method: String, _ params: Data) {
         guard let decoder = rpc?.decoder, method.hasPrefix("chat.") else { return }
-        if let ref = try? decoder.decode(MessageRef.self, from: params),
-           !messages.contains(where: { $0.id == ref.messageId }) {
-            early[ref.messageId, default: []].append((method, params))
+        guard let id = (try? decoder.decode(MessageRef.self, from: params))?.messageId else { return }
+        guard messages.contains(where: { $0.id == id }) else {
+            if sending { early[id, default: []].append((method, params)) }
+            return
+        }
+        guard live.contains(id) else {
+            // Followed by polling: ignore the pieces, fetch the complete answer when it ends.
+            if method == "chat.done" { Task { await load() } }
             return
         }
         switch method {
@@ -199,9 +215,8 @@ final class ChatViewModel {
             if let c = d.content { messages[i].content += c }
             if let r = d.reasoning { messages[i].reasoning += r }
         case "chat.retrieval":
-            guard let ref = try? decoder.decode(MessageRef.self, from: params),
-                  let step = try? decoder.decode(RetrievalStep.self, from: params),
-                  let i = messages.firstIndex(where: { $0.id == ref.messageId }) else { return }
+            guard let step = try? decoder.decode(RetrievalStep.self, from: params),
+                  let i = messages.firstIndex(where: { $0.id == id }) else { return }
             messages[i].trace.append(step)
         case "chat.sources":
             guard let s = try? decoder.decode(ChatSources.self, from: params),
@@ -213,6 +228,7 @@ final class ChatViewModel {
                   let i = messages.firstIndex(where: { $0.id == d.messageId }) else { return }
             messages[i].status = d.status
             messages[i].error = d.error
+            live.remove(id)
         default:
             break
         }

@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
+from app import cli
 from app.rag.index import VectorIndex
 
 
@@ -36,6 +38,37 @@ def test_index_without_metadata_is_assumed_current(tmp_path):
     assert reopened.stale is False
     reopened.save()
     assert reopened.meta_path.exists()
+
+
+def test_emptied_index_belongs_to_the_next_model(tmp_path):
+    path = tmp_path / "faiss.index"
+    idx = VectorIndex(path, "model-a")
+    idx.add([1], unit(1))
+    idx.remove([1])                                          # every document deleted
+    idx.save()
+    switched = VectorIndex(path, "model-b")
+    switched.add([2], unit(2, dim=8))                        # another dimension is fine too
+    switched.save()
+    assert switched.stale is False and VectorIndex(path, "model-b").built_with == "model-b"
+
+
+def test_dimension_mismatch_says_what_to_do(tmp_path):
+    idx = VectorIndex(tmp_path / "faiss.index", "model-a")
+    idx.add([1], unit(1))
+    with pytest.raises(ValueError, match="reindex"):
+        idx.search(unit(2, dim=8)[0], 1)
+    with pytest.raises(ValueError, match="reindex"):
+        idx.add([2], unit(2, dim=8))
+
+
+def test_reindex_of_an_empty_library(tmp_path, monkeypatch):
+    monkeypatch.setenv("LB_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("LB_BIND_PORT", "1")                  # nothing listens there: "server stopped"
+    old = VectorIndex(tmp_path / "faiss.index", "model-a")
+    old.add([1], unit(1))
+    old.save()
+    assert cli.main(["reindex"]) == 0
+    assert VectorIndex(tmp_path / "faiss.index", "model-b").size == 0
 
 
 def test_empty_index_is_never_stale(tmp_path):

@@ -89,7 +89,7 @@ class LLMClient:
             raise LLMError(f"inference API returned {resp.status_code}: {resp.text[:500]}")
         try:
             return resp.json()["choices"][0]["message"].get("content") or ""
-        except (ValueError, KeyError, IndexError) as exc:
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
             raise LLMError(f"unexpected completion response: {exc}") from exc
 
     async def stream_chat(
@@ -108,27 +108,30 @@ class LLMClient:
         if reasoning_effort:
             body["reasoning_effort"] = reasoning_effort
 
-        async with self._http.stream("POST", "/chat/completions", json=body) as resp:
-            if resp.status_code != 200:
-                detail = (await resp.aread()).decode("utf-8", "replace")[:500]
-                raise LLMError(f"inference API returned {resp.status_code}: {detail}")
-            async for line in resp.aiter_lines():
-                if not line.startswith("data:"):
-                    continue
-                payload = line[5:].strip()
-                if payload == "[DONE]":
-                    return
-                try:
-                    event = json.loads(payload)
-                except json.JSONDecodeError:
-                    continue
-                if "error" in event:
-                    raise LLMError(str(event["error"]))
-                delta = Delta(usage=event.get("usage"))
-                for choice in event.get("choices") or []:
-                    d = choice.get("delta") or {}
-                    delta.content += d.get("content") or ""
-                    # Servers differ in the field name for thinking tokens.
-                    delta.reasoning += d.get("reasoning_content") or d.get("reasoning") or ""
-                    delta.finish_reason = choice.get("finish_reason") or delta.finish_reason
-                yield delta
+        try:
+            async with self._http.stream("POST", "/chat/completions", json=body) as resp:
+                if resp.status_code != 200:
+                    detail = (await resp.aread()).decode("utf-8", "replace")[:500]
+                    raise LLMError(f"inference API returned {resp.status_code}: {detail}")
+                async for line in resp.aiter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    payload = line[5:].strip()
+                    if payload == "[DONE]":
+                        return
+                    try:
+                        event = json.loads(payload)
+                    except json.JSONDecodeError:
+                        continue
+                    if "error" in event:
+                        raise LLMError(str(event["error"]))
+                    delta = Delta(usage=event.get("usage"))
+                    for choice in event.get("choices") or []:
+                        d = choice.get("delta") or {}
+                        delta.content += d.get("content") or ""
+                        # Servers differ in the field name for thinking tokens.
+                        delta.reasoning += d.get("reasoning_content") or d.get("reasoning") or ""
+                        delta.finish_reason = choice.get("finish_reason") or delta.finish_reason
+                    yield delta
+        except httpx.HTTPError as exc:   # refused, timed out or cut off; some of these have no text
+            raise LLMError(f"inference API connection failed: {str(exc) or type(exc).__name__}") from exc

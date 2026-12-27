@@ -36,7 +36,6 @@ final class ConnectionManager {
     }
 
     let rpc = RPCClient()
-    var onRevoked: (() -> Void)?
 
     @ObservationIgnored private var record: PairingRecord?
     @ObservationIgnored private var link: PeerLink?
@@ -70,7 +69,7 @@ final class ConnectionManager {
     func resume() {
         guard record != nil else { return }
         switch state {
-        case .connected, .connecting, .revoked: return
+        case .connected, .connecting: return
         default: reconnectNow(reason: "回到前景")
         }
     }
@@ -90,13 +89,15 @@ final class ConnectionManager {
             do {
                 try await connectOnce()
                 return
-            } catch LinkError.revoked {
-                state = .revoked
-                onRevoked?()
-                return
             } catch {
-                if Task.isCancelled { return }
+                if Task.isCancelled { return }       // replaced by a newer attempt, which owns the state now
                 lastError = error.localizedDescription
+                if case LinkError.revoked = error {
+                    // Stop retrying but keep the pairing: this message is not signed, so a relay could
+                    // have forged it. The user removes the pairing, or a later attempt succeeds.
+                    state = .revoked
+                    return
+                }
                 attempt += 1
                 // 1, 2, 4, 8, 16, 30, 30... seconds, with ±20% jitter so many clients don't sync up.
                 let delay = min(30, pow(2, Double(attempt - 1))) * Double.random(in: 0.8...1.2)
@@ -106,6 +107,8 @@ final class ConnectionManager {
         }
     }
 
+    /// Every `await` is followed by a cancellation check: a newer attempt may have started
+    /// meanwhile, and this one must not touch the shared state or send anything any more.
     private func connectOnce() async throws {
         guard let record else { throw LinkError.closed }
         let started = Date()
@@ -116,6 +119,7 @@ final class ConnectionManager {
 
         // 1. challenge-response: prove we hold the Secure Enclave key registered at pairing.
         let challenge = try await signaling.receive(timeout: 10, waitingFor: "信令 challenge")
+        try Task.checkCancellation()
         guard challenge["type"] as? String == "challenge", let nonce = challenge["nonce"] as? String else {
             throw LinkError.protocolError("expected challenge")
         }
@@ -124,6 +128,7 @@ final class ConnectionManager {
             "sig": try record.key.signB64(signedMessage(SignContext.auth, nonce, record.deviceID)),
         ])
         let auth = try await signaling.receive(timeout: 10, waitingFor: "驗證結果")
+        try Task.checkCancellation()
         guard auth["type"] as? String == "auth_ok" else { throw LinkError.protocolError("expected auth_ok") }
         let iceServers = auth["ice_servers"] as? [[String: Any]] ?? []
 
@@ -134,14 +139,17 @@ final class ConnectionManager {
         self.link = link
         wire(link)
         let offer = try await link.createOffer(gatherTimeout: 4)
+        try Task.checkCancellation()
         try await signaling.send([
             "type": "offer", "sdp": offer,
             "sig": try record.key.signB64(signedMessage(SignContext.sdp, nonce, "offer", offer)),
         ])
 
         // 3. answer, accepted only with a valid signature from the pinned server key.
+        try Task.checkCancellation()
         state = .connecting("等待伺服器 answer")
         let answer = try await signaling.receive(timeout: 20, waitingFor: "answer")
+        try Task.checkCancellation()
         guard answer["type"] as? String == "answer", let answerSDP = answer["sdp"] as? String,
               let answerSig = answer["sig"] as? String else { throw LinkError.protocolError("expected answer") }
         let signed = signedMessage(SignContext.sdp, nonce, "answer", sha256Hex(Data(offer.utf8)), answerSDP)
@@ -152,10 +160,12 @@ final class ConnectionManager {
         // 4. ICE connectivity checks, DTLS handshake (fingerprints from the signed SDPs), SCTP.
         state = .connecting("ICE 連通性檢查・DTLS 握手")
         try await link.setRemoteAnswer(answerSDP)
+        try Task.checkCancellation()
         try await link.waitForOpen(timeout: 20)
 
         // 5. Done with the VPS: from here on, all traffic is on the DataChannel.
         try? await signaling.send(["type": "bye"])
+        try Task.checkCancellation()
         rpc.attach(link)
         setupMs = Date().timeIntervalSince(started) * 1000
         connectedSince = Date()
@@ -222,6 +232,7 @@ final class ConnectionManager {
             while !Task.isCancelled {
                 guard let self, let link = self.link else { return }
                 let report = await link.statistics()
+                guard !Task.isCancelled else { return }
                 self.stats = LinkStats.from(report)
                 if tick % 3 == 0 {
                     let t = Date()

@@ -14,7 +14,6 @@ final class AppModel {
 
     init() {
         record = PairingStore.load()
-        connection.onRevoked = { [weak self] in self?.handleRevoked() }
         if let record { connection.start(record: record) }
     }
 
@@ -30,10 +29,5 @@ final class AppModel {
         connection.stop()
         PairingStore.delete()
         record = nil
-    }
-
-    private func handleRevoked() {
-        unpair()
-        revokedNotice = true
     }
 }
