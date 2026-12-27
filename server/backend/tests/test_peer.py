@@ -45,6 +45,83 @@ def test_offer_is_treated_as_carrying_every_candidate(peers, explicit_end):
     asyncio.run(scenario())
 
 
+class Phone:
+    """A minimal offerer."""
+
+    async def offer(self) -> str:
+        self.pc = RTCPeerConnection(RTCConfiguration(iceServers=[]))
+        self.channel, self.opened, self.received = self.pc.createDataChannel("rpc"), asyncio.Event(), []
+        self.channel.on("open", self.opened.set)
+        self.channel.on("message", self.received.append)
+        await self.pc.setLocalDescription(await self.pc.createOffer())
+        return self.pc.localDescription.sdp
+
+    async def connect(self, peers) -> None:
+        answer = await peers.accept_offer("d", await self.offer())
+        await self.pc.setRemoteDescription(RTCSessionDescription(answer, "answer"))
+        await asyncio.wait_for(self.opened.wait(), 15)
+
+
+def test_simultaneous_offers_leave_one_connection_and_no_untracked_one(peers):
+    async def scenario():
+        live, a, b = Phone(), Phone(), Phone()
+        await live.connect(peers)
+        offers = [await a.offer(), await b.offer()]
+        results = await asyncio.gather(*(peers.accept_offer("d", o) for o in offers), return_exceptions=True)
+        assert isinstance(results[0], Exception) and isinstance(results[1], str)    # the newest wins
+        assert list(peers._sessions) == ["d"]
+        await peers.close_all()
+        for phone in (live, a, b):
+            await phone.pc.close()
+
+    asyncio.run(scenario())
+
+
+def test_slow_close_of_the_old_connection_does_not_delay_the_next(peers):
+    async def scenario():
+        first, second = Phone(), Phone()
+        await first.connect(peers)
+        release = asyncio.Event()
+        old = peers._sessions["d"]
+        close = old.pc.close
+
+        async def slow_close():                                # what an unreachable TURN server causes
+            await release.wait()
+            await close()
+
+        old.pc.close = slow_close
+        await asyncio.wait_for(second.connect(peers), 15)
+        assert peers.is_online("d") and peers._sessions["d"] is not old
+        first.channel.send('{"jsonrpc":"2.0","id":1,"method":"nope"}')
+        await asyncio.sleep(0.3)
+        assert first.received == []                            # already replaced: not served any more
+        release.set()
+        await peers.close_all()
+        await first.pc.close()
+        await second.pc.close()
+
+    asyncio.run(scenario())
+
+
+def test_revocation_while_the_offer_is_processed(peers):
+    async def scenario():
+        phone = Phone()
+        offer = await phone.offer()
+        pending = asyncio.create_task(peers.accept_offer("d", offer))
+        while not peers._sessions:
+            await asyncio.sleep(0)
+        session = peers._sessions["d"]
+        peers.disconnect("d")
+        with pytest.raises(Exception):
+            await pending
+        await asyncio.gather(*peers._tasks)
+        assert peers._sessions == {}
+        assert session.pc.sctp is None or session.pc.sctp.transport.transport._connection._protocols == []
+        await phone.pc.close()
+
+    asyncio.run(scenario())
+
+
 def test_unusable_offer_leaves_nothing_behind(peers):
     async def scenario():
         with pytest.raises(Exception):

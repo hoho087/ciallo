@@ -88,8 +88,15 @@ class DocumentsService:
             stale.unlink(missing_ok=True)
         for row in self.db.all("SELECT id FROM documents WHERE status = 'indexing'"):
             self._spawn_index(row["id"], session=None)
+        # Vectors whose chunks are gone: the server stopped in the middle of a deletion.
+        orphans = set(self.index.ids()) - {r["id"] for r in self.db.all("SELECT id FROM chunks")}
+        if orphans:
+            log.info("removing %d vectors of deleted documents", len(orphans))
+            self.index.remove(list(orphans))
+            self.index.save()
 
     async def shutdown(self) -> None:
+        self.embedder.stop()
         for task in list(self._tasks):
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
@@ -259,8 +266,11 @@ class DocumentsService:
         if document_id in self._indexing:
             raise RpcError(CONFLICT, "document is being indexed; try again when it finishes")
         ids = [r["id"] for r in self.db.all("SELECT id FROM chunks WHERE document_id = ?", (document_id,))]
-        await asyncio.to_thread(self.index.remove, ids)
-        await asyncio.to_thread(self.index.save)
+        # The database first. Interrupted after this, only vectors without a chunk are left: searches
+        # skip them and recover() removes them. The other way round, a document would stay in the
+        # list that no search can find.
         self.db.execute("DELETE FROM documents WHERE id = ?", (document_id,))   # chunks cascade
         self._document_path(row).unlink(missing_ok=True)
+        await asyncio.to_thread(self.index.remove, ids)
+        await asyncio.to_thread(self.index.save)
         return {"ok": True}

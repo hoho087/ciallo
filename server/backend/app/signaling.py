@@ -120,12 +120,15 @@ async def handle_signaling(ws: WebSocket, ctx: "AppContext") -> None:
         })
         log.info("signaling: device %s authenticated", device_id)
 
+        answered = False
         while True:
             msg = await asyncio.wait_for(_receive(ws), IDLE_TIMEOUT_SECONDS)
             kind = msg.get("type") if isinstance(msg, dict) else None
             if kind == "ping":
                 await ws.send_json({"type": "pong", "server_time": now_ms()})
             elif kind == "offer":
+                if answered:       # one per challenge, so a relay cannot replay it to cut the connection
+                    raise SignalingError("bad_request", "only one offer per connection")
                 offer = _check_offer_text(msg.get("sdp"))
                 device = _load_device(ctx, device_id)   # re-check: it may have been revoked meanwhile
                 _check_sig(device["public_key"], signed_message(CTX_SDP, nonce, "offer", offer), msg.get("sig"))
@@ -135,6 +138,7 @@ async def handle_signaling(ws: WebSocket, ctx: "AppContext") -> None:
                 except Exception as exc:   # unusable SDP, or replaced by a newer offer meanwhile
                     log.warning("device %s: offer failed: %s: %s", device_id, type(exc).__name__, exc)
                     raise SignalingError("offer_failed", "the connection could not be set up")
+                answered = True
                 offer_hash = hashlib.sha256(offer.encode()).hexdigest()
                 server_sig = ctx.identity.sign(signed_message(CTX_SDP, nonce, "answer", offer_hash, answer))
                 await ws.send_json({"type": "answer", "sdp": answer, "sig": b64u_encode(server_sig)})

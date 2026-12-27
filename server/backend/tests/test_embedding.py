@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from app import cli
-from app.rag.embedder import Embedder
+from app.rag.embedder import Embedder, Stopped
 from app.rag.index import VectorIndex
 
 
@@ -101,6 +101,25 @@ def test_a_question_does_not_wait_for_a_whole_document():
     at = model.batches.index(["question"])
     assert 0 < at < len(model.batches) - 1
     assert [int(v[0]) for v in result[0]] == [len(t) for t in texts]      # original order kept
+
+
+def test_shutdown_does_not_wait_for_a_whole_document():
+    embedder = Embedder("m")
+    embedder._model = model = SlowModel()
+    failed = []
+
+    def work():
+        try:
+            embedder.embed_documents(["x"] * 4000)              # about 4 s
+        except Stopped as exc:
+            failed.append(exc)
+
+    worker = threading.Thread(target=work)
+    worker.start()
+    time.sleep(0.05)
+    embedder.stop()
+    worker.join(1)
+    assert not worker.is_alive() and failed and len(model.batches) < 1000
 
 
 def test_empty_index_is_never_stale(tmp_path):

@@ -18,6 +18,10 @@ import numpy as np
 BATCH_SIZE = 4
 
 
+class Stopped(Exception):
+    """The server is shutting down."""
+
+
 class Embedder:
     def __init__(self, model_name: str, query_prefix: str = "", device: str = "cpu"):
         self.model_name = model_name
@@ -27,6 +31,7 @@ class Embedder:
         self._lock = threading.Lock()
         self._turn = threading.Condition()
         self._queries = 0                    # queries waiting for, or using, the model
+        self._stopping = False
 
     @property
     def signature(self) -> str:
@@ -55,12 +60,20 @@ class Embedder:
         parts = []
         for start in range(0, len(order), BATCH_SIZE):
             with self._turn:
-                self._turn.wait_for(lambda: self._queries == 0)
+                self._turn.wait_for(lambda: self._queries == 0 or self._stopping)
+                if self._stopping:
+                    raise Stopped
             parts.append(self._encode([texts[i] for i in order[start:start + BATCH_SIZE]]))
         vectors = np.concatenate(parts)
         out = np.empty_like(vectors)
         out[order] = vectors
         return out
+
+    def stop(self) -> None:
+        """End a running embed_documents after its current batch: the process cannot exit before."""
+        with self._turn:
+            self._stopping = True
+            self._turn.notify_all()
 
     def embed_query(self, text: str) -> np.ndarray:
         with self._turn:

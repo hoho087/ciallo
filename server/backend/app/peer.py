@@ -23,6 +23,7 @@ log = logging.getLogger(__name__)
 
 RPC_LABEL = "rpc"
 WATCH_INTERVAL_SECONDS = 5
+SHUTDOWN_SECONDS = 3
 
 
 class PeerSession:
@@ -33,7 +34,7 @@ class PeerSession:
         self.pc = pc
         self.channel: RTCDataChannel | None = None
         self.closed = False
-        self.created_at = now_ms()
+        self._close_lock = asyncio.Lock()
 
     @property
     def is_open(self) -> bool:
@@ -52,10 +53,13 @@ class PeerSession:
         self.send(notification(method, params))
 
     async def close(self) -> None:
-        if self.closed:
-            return
         self.closed = True
-        await self.pc.close()
+        async with self._close_lock:
+            await self.pc.close()
+            # If candidates were still being gathered, the TURN allocation was added after the line
+            # above had closed everything, and aioice would keep renewing it. Closing again is harmless.
+            if self.pc.sctp is not None:
+                await self.pc.sctp.transport.transport._connection.close()
 
 
 class PeerManager:
@@ -75,18 +79,31 @@ class PeerManager:
     async def close_all(self) -> None:
         if self._watcher:
             self._watcher.cancel()
-        await asyncio.gather(*(s.close() for s in list(self._sessions.values())), return_exceptions=True)
-        self._sessions.clear()
+        for session in list(self._sessions.values()):
+            self._retire(session)
+        if self._tasks:                      # connections being closed and requests being answered
+            await asyncio.wait(self._tasks, timeout=SHUTDOWN_SECONDS)
 
     def is_online(self, device_id: str) -> bool:
         session = self._sessions.get(device_id)
         return session is not None and session.is_open
 
-    async def disconnect(self, device_id: str) -> None:
-        session = self._sessions.pop(device_id, None)
+    def disconnect(self, device_id: str) -> None:
+        session = self._sessions.get(device_id)
         if session:
             log.info("closing connection of device %s", device_id)
-            await session.close()
+            self._retire(session)
+
+    def _retire(self, session: PeerSession) -> None:
+        """Stop serving a connection at once; close it in the background.
+
+        Closing also deletes the TURN allocation, which takes about a minute when the TURN server
+        does not answer. Nothing may wait for that, least of all the phone's next connection.
+        """
+        session.closed = True
+        if self._sessions.get(session.device_id) is session:
+            del self._sessions[session.device_id]
+        self._spawn(session.close())
 
     # ---- offer/answer -------------------------------------------------------------------
 
@@ -103,11 +120,12 @@ class PeerManager:
 
     async def accept_offer(self, device_id: str, offer_sdp: str) -> str:
         """Create a new connection for this device from its offer and return the answer SDP."""
-        await self.disconnect(device_id)   # a device has at most one live connection
-
         # An explicit list (even empty) keeps aiortc from falling back to public Google STUN.
         pc = RTCPeerConnection(RTCConfiguration(iceServers=self._server_ice_servers(device_id)))
         session = PeerSession(device_id, pc)
+        # A device has at most one live connection. The new one takes the place of the old one with no
+        # await in between: a connection missing from the table could not be revoked.
+        self.disconnect(device_id)
         self._sessions[device_id] = session
 
         @pc.on("datachannel")
@@ -121,7 +139,7 @@ class PeerManager:
 
             @channel.on("message")
             def on_message(message) -> None:
-                if isinstance(message, str):
+                if isinstance(message, str) and not session.closed:
                     self._spawn(self._dispatch(session, message))
 
         @pc.on("connectionstatechange")
@@ -130,9 +148,7 @@ class PeerManager:
             if pc.connectionState == "connected":
                 self._log_selected_pair(device_id, pc)
             if pc.connectionState in ("failed", "closed"):
-                if self._sessions.get(device_id) is session:
-                    del self._sessions[device_id]
-                await session.close()
+                self._retire(session)
 
         try:
             await pc.setRemoteDescription(RTCSessionDescription(sdp=offer_sdp, type="offer"))
@@ -141,10 +157,10 @@ class PeerManager:
             await pc.addIceCandidate(None)
             answer = await pc.createAnswer()
             await pc.setLocalDescription(answer)   # aiortc gathers all candidates here (no trickle)
+            if session.closed:
+                raise ConnectionError("replaced by a newer offer, or revoked")
         except BaseException:
-            if self._sessions.get(device_id) is session:
-                del self._sessions[device_id]
-            await session.close()
+            self._retire(session)
             raise
         self.db.execute("UPDATE devices SET last_seen_at = ? WHERE id = ?", (now_ms(), device_id))
         return pc.localDescription.sdp
@@ -188,7 +204,7 @@ class PeerManager:
                     f"SELECT id FROM devices WHERE id IN ({placeholders}) AND revoked_at IS NOT NULL", tuple(ids)
                 )
                 for row in revoked:
-                    await self.disconnect(row["id"])
+                    self.disconnect(row["id"])
                 online = [i for i in ids if self.is_online(i)]
                 if online:
                     self.db.execute(

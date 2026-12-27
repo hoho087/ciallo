@@ -25,6 +25,7 @@ def main() -> None:
         port=cfg.bind_port,
         log_level=cfg.log_level,
         ws_ping_interval=20,       # keeps idle WebSockets alive through Cloudflare (100 s idle limit)
+        ws_max_size=256 * 1024,    # signaling messages are at most a 64 KB SDP; the default is 16 MB
         proxy_headers=False,       # every request arrives from frpc on 127.0.0.1 anyway
     )
 

@@ -59,9 +59,9 @@ class DevicesService:
             # Answer first, then hang up; otherwise the caller never learns it worked.
             self._self_revoke = asyncio.create_task(self._disconnect_later(device_id))
         else:
-            await self.peers.disconnect(device_id)
+            self.peers.disconnect(device_id)
         return {"ok": True, "self": is_self}
 
     async def _disconnect_later(self, device_id: str) -> None:
         await asyncio.sleep(0.5)
-        await self.peers.disconnect(device_id)
+        self.peers.disconnect(device_id)

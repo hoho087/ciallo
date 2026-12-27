@@ -83,6 +83,7 @@ class ChatService:
         self.db = db
         self.llm = llm
         self.loop = loop
+        self._stopping = False
         self._running: dict[str, tuple[str, asyncio.Task]] = {}   # message_id -> (conversation_id, task)
 
     def register(self, d: Dispatcher) -> None:
@@ -100,6 +101,7 @@ class ChatService:
         )
 
     async def shutdown(self) -> None:
+        self._stopping = True
         tasks = [task for _, task in self._running.values()]
         for task in tasks:
             task.cancel()
@@ -252,7 +254,7 @@ class ChatService:
                     self._save(message_id, content, reasoning)
                     last_flush = time.monotonic()
         except asyncio.CancelledError:
-            status = "cancelled"
+            status, error = ("interrupted", "server restarted") if self._stopping else ("cancelled", None)
         except LLMError as exc:
             status, error = "error", str(exc)
         except Exception:

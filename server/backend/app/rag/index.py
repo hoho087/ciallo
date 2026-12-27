@@ -73,6 +73,10 @@ class VectorIndex:
                 )
             self._index.add_with_ids(vectors, np.asarray(ids, dtype=np.int64))
 
+    def ids(self) -> list[int]:
+        with self._lock:
+            return [] if self._index is None else faiss.vector_to_array(self._index.id_map).tolist()
+
     def remove(self, ids: list[int]) -> None:
         if not ids or self._index is None:
             return

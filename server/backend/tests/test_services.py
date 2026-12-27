@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import dataclasses
+import hashlib
 import json
+from types import SimpleNamespace
 
 import httpx
+import numpy as np
 import pytest
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
@@ -14,10 +18,13 @@ from cryptography.hazmat.primitives.asymmetric import ec
 from app.config import Config
 from app.db import Database
 from app.llm import Delta, LLMClient, LLMError
-from app.rag.extract import extract_pages
+from app.http_api import create_app
+from app.rag.extract import _clean, extract_pages
+from app.rag.index import VectorIndex
 from app.rag.retriever import Source
 from app.services.chat import ChatService
-from app.identity import CTX_SDP, signed_message, verify
+from app.services.documents import DocumentsService
+from app.identity import CTX_AUTH, CTX_SDP, b64u_encode, signed_message, verify
 from app.signaling import SignalingError, _check_offer_text, handle_signaling
 
 
@@ -154,6 +161,139 @@ class FakeSocket:
 
     async def close(self, code=1000):
         self.closed = code
+
+
+class ScriptedSocket(FakeSocket):
+    def __init__(self, reply):
+        super().__init__(None)
+        self.reply = reply
+
+    async def receive_json(self):
+        return self.reply(self.sent)
+
+
+def test_a_signed_offer_cannot_be_replayed(db):
+    key = ec.generate_private_key(ec.SECP256R1())
+    public = key.public_key().public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)
+    db.execute("INSERT INTO devices (id, name, public_key, created_at) VALUES ('d', 'n', ?, 1)", (public,))
+    offers = []
+
+    async def accept_offer(device_id, sdp):
+        offers.append(sdp)
+        return "v=0\r\n"
+
+    def reply(sent):
+        def sig(*fields):
+            return b64u_encode(key.sign(signed_message(*fields), ec.ECDSA(hashes.SHA256())))
+        nonce = sent[0]["nonce"]
+        if len(sent) == 1:
+            return {"type": "auth", "device_id": "d", "sig": sig(CTX_AUTH, nonce, "d")}
+        return {"type": "offer", "sdp": SDP, "sig": sig(CTX_SDP, nonce, "offer", SDP)}
+
+    ctx = SimpleNamespace(db=db, cfg=dataclasses.replace(Config.from_env(), turn_host=""),
+                          peers=SimpleNamespace(accept_offer=accept_offer),
+                          identity=SimpleNamespace(sign=lambda message: b"s"))
+    ws = ScriptedSocket(reply)
+    asyncio.run(handle_signaling(ws, ctx))
+    assert [m["type"] for m in ws.sent] == ["challenge", "auth_ok", "answer", "error"]
+    assert offers == [SDP]
+
+
+def test_pairing_request_is_limited_and_validated():
+    async def scenario():
+        transport = httpx.ASGITransport(app=create_app(Config.from_env()))
+        async with httpx.AsyncClient(transport=transport, base_url="http://t") as http:
+            read = 0
+
+            async def endless():
+                nonlocal read
+                while True:
+                    read += 1024
+                    yield b"x" * 1024
+
+            big = await asyncio.wait_for(http.post("/api/pair", content=endless()), 10)
+            bad = [await http.post("/api/pair", content=c) for c in (b"", b"{", b"[]", b'{"token": 1}')]
+            return big.status_code, read, [r.status_code for r in bad], bad[0].json()["error"]
+
+    status, read, bad, code = asyncio.run(scenario())
+    assert status == 413 and read < 20_000
+    assert bad == [400] * 4 and code == "bad_request"
+
+
+def test_answer_cut_off_by_a_restart_is_not_shown_as_cancelled(db):
+    async def scenario(stop):
+        started = asyncio.Event()
+
+        class Stuck:
+            async def resolve_model(self, model):
+                started.set()
+                await asyncio.sleep(60)
+
+        service, session = ChatService(db, Stuck(), None), FakeSession()
+        sent = await service.send(session, {"content": "hi"})
+        await started.wait()
+        await (service.shutdown() if stop else service.cancel(session, {"message_id": sent["message_id"]}))
+        await asyncio.gather(*[task for _, task in service._running.values()])
+        row = db.one("SELECT status, error FROM messages WHERE id = ?", (sent["message_id"],))
+        return row["status"], row["error"]
+
+    assert asyncio.run(scenario(stop=True)) == ("interrupted", "server restarted")
+    assert asyncio.run(scenario(stop=False)) == ("cancelled", None)
+
+
+class FakeEmbedder:
+    signature = "m"
+
+    def embed_documents(self, texts):
+        return np.eye(len(texts), 8, dtype=np.float32)
+
+    def stop(self): ...
+
+
+def documents(tmp_path, db, index=None):
+    cfg = dataclasses.replace(Config.from_env(), data_dir=tmp_path)
+    service = DocumentsService(cfg, db, FakeEmbedder(), index or VectorIndex(cfg.index_path, "m"))
+    service.recover()
+    return service
+
+
+async def add_text(service, text: str) -> str:
+    data = text.encode()
+    up = await service.upload_begin(None, {"filename": "a.txt", "size": len(data),
+                                           "sha256": hashlib.sha256(data).hexdigest()})
+    await service.upload_chunk(None, {"upload_id": up["upload_id"], "seq": 0, "data": base64.b64encode(data).decode()})
+    done = await service.upload_finish(None, {"upload_id": up["upload_id"]})
+    await asyncio.gather(*service._tasks)
+    return done["document_id"]
+
+
+def test_interrupted_deletion_is_finished_on_the_next_start(tmp_path, db):
+    async def scenario():
+        service = documents(tmp_path, db)
+        keep, drop = await add_text(service, "kept text"), await add_text(service, "dropped text")
+        assert service.index.size == 2
+
+        def crash(ids):
+            raise RuntimeError("stopped here")
+
+        service.index.remove = crash
+        with pytest.raises(RuntimeError):
+            await service.delete_document(None, {"id": drop})
+        listed = (await service.list_documents(None, {}))["documents"]
+        assert [d["id"] for d in listed] == [keep]               # never listed without its vectors
+
+        restarted = documents(tmp_path, db)
+        kept = [r["id"] for r in db.all("SELECT id FROM chunks WHERE document_id = ?", (keep,))]
+        assert restarted.index.ids() == kept
+        assert VectorIndex(restarted.index.path, "m").ids() == kept      # on disk as well
+
+    asyncio.run(scenario())
+
+
+def test_broken_surrogates_from_a_pdf_can_be_stored(db):
+    text = _clean("a\ud835b \ud83d\ude00 中文")
+    assert text == "a\ufffdb 😀 中文"
+    text.encode("utf-8")
 
 
 def test_malformed_frame_gets_an_error_instead_of_a_crash():

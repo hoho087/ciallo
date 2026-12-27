@@ -199,7 +199,7 @@ relay 範圍刻意只開 41 個 port：每條 TURN allocation 佔一個 port，�
 | 網路竊聽（咖啡廳 Wi-Fi） | 信令 TLS；資料面 DTLS | — |
 | VPS / Cloudflare 被入侵，試圖 MITM | SDP 簽章 + 釘選公鑰 | 可以讓服務中斷（DoS），但無法解密 |
 | VPS 被入侵，搶先兌換配對 token | token 一次性、10 分鐘過期、只存雜湊 | 合法配對會失敗（看得出異常）；多出的裝置可撤銷 |
-| 手機遺失 | 從其他裝置或主機 CLI 撤銷；撤銷立即中斷現有連線 | 撤銷前的這段時間 |
+| 手機遺失 | 從其他裝置或主機 CLI 撤銷；撤銷立即中斷現有連線（尚在建立中的也包括在內） | 撤銷前的這段時間 |
 | 私鑰被複製 | Secure Enclave 私鑰不可匯出 | 模擬器沒有 SE，改用 Keychain 軟體金鑰（僅開發用） |
 | 重放舊的驗證訊息 | 伺服器每次給新的隨機 nonce，簽章涵蓋 nonce | — |
 | 濫用 TURN 當免費 proxy | 短期 HMAC 帳密；`denied-peer-ip` 禁止中繼到內網；relay port 範圍小 | 合法裝置的帳密在 10 分鐘內可被濫用 |

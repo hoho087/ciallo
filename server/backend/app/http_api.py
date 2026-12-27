@@ -12,9 +12,9 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, WebSocket
+from fastapi import FastAPI, Request, WebSocket
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from . import __version__
 from .config import Config
@@ -23,6 +23,8 @@ from .signaling import handle_signaling
 from .state import AppContext, build_context
 
 log = logging.getLogger(__name__)
+
+MAX_PAIR_BODY_BYTES = 4096
 
 PAIRING_HTTP_STATUS = {
     "bad_request": 400,
@@ -63,7 +65,19 @@ def create_app(cfg: Config | None = None) -> FastAPI:
         return {"ok": True, "version": __version__}
 
     @app.post("/api/pair")
-    async def pair(body: PairRequest) -> JSONResponse:
+    async def pair(request: Request) -> JSONResponse:
+        # Anyone can call this. Read the body here, with a limit: a declared body parameter would
+        # be collected in memory in full before any check.
+        raw = bytearray()
+        async for part in request.stream():
+            raw += part
+            if len(raw) > MAX_PAIR_BODY_BYTES:
+                return JSONResponse({"error": "too_large", "message": "request body too large"}, status_code=413,
+                                    headers={"Connection": "close"})
+        try:
+            body = PairRequest.model_validate_json(bytes(raw))
+        except ValidationError:
+            return JSONResponse({"error": "bad_request", "message": "invalid pairing request"}, status_code=400)
         ctx: AppContext = app.state.ctx
         try:
             result = redeem(ctx.db, ctx.identity, token=body.token, device_name=body.name,
