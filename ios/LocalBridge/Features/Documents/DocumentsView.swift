@@ -64,6 +64,12 @@ struct DocumentsView: View {
                     if method == "documents.status" { Task { await load() } }
                 }
                 await load()
+                // The "ready" notification goes to the connection that uploaded the file, so after a
+                // reconnect (or an upload from another device) it never arrives here.
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(5))
+                    if !Task.isCancelled, documents.contains(where: { $0.status == "indexing" }) { await load() }
+                }
             }
         }
     }

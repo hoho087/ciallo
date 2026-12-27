@@ -120,6 +120,14 @@ def test_planner_failure_falls_back_to_original_question():
     assert "改寫失敗" in steps[0].note and sources
 
 
+def test_very_long_question_is_searched_by_its_beginning():
+    retr = FakeRetriever(DOCS)
+    llm = FakeLLM({"queries": ["fft"]})
+    run(RetrievalLoop(llm, retr, max_rounds=1).run("f1 " * 10_000, [], "m"))
+    assert len(retr.queries[0]) == 1000 and retr.queries[1] == "fft"
+    assert len(llm.calls[0][1]["content"]) > 20_000            # the planner still sees all of it
+
+
 def test_rounds_zero_is_single_shot_without_model_calls():
     llm = FakeLLM()
     retr = FakeRetriever(DOCS)

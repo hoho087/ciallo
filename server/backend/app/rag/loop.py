@@ -51,6 +51,7 @@ REVIEW_PROMPT = """你負責判斷目前檢索到的段落是否足以回答問�
 
 HISTORY_FOR_PLANNING = 6        # earlier messages shown to the planner (for pronouns and topic)
 HISTORY_CHARS = 600             # each truncated to this length
+QUESTION_CHARS = 1000           # how much of the question itself is embedded (time grows with length)
 MAX_MERGED_CHUNKS = 3           # adjacent hits from one document are merged up to this many chunks
 MAX_PASSAGE_CHARS = 4000        # expansion stops growing a passage beyond this
 
@@ -162,7 +163,7 @@ class RetrievalLoop:
                 on_step(step)
 
         # ---- round 1: rewrite --------------------------------------------------------------
-        queries, note = [question], ""
+        queries, note = [question[:QUESTION_CHARS]], ""
         if self.max_rounds > 0:
             try:
                 queries += await self._plan(question, history, model)

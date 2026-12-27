@@ -42,6 +42,7 @@ final class ConnectionManager {
     @ObservationIgnored private var runTask: Task<Void, Never>?
     @ObservationIgnored private var monitorTask: Task<Void, Never>?
     @ObservationIgnored private var graceTask: Task<Void, Never>?
+    @ObservationIgnored private var probeTask: Task<Void, Never>?
     @ObservationIgnored private var pathMonitor: NWPathMonitor?
     @ObservationIgnored private var lastPath: String?
 
@@ -69,8 +70,21 @@ final class ConnectionManager {
     func resume() {
         guard record != nil else { return }
         switch state {
-        case .connected, .connecting: return
+        case .connecting: return
+        case .connected: probe()
         default: reconnectNow(reason: "回到前景")
+        }
+    }
+
+    /// While the app was suspended the server may have dropped the connection, and ICE needs
+    /// several seconds to notice. Ask the server directly and rebuild if it does not answer.
+    private func probe() {
+        guard let link else { return }
+        probeTask?.cancel()
+        probeTask = Task { [weak self] in
+            let alive = (try? await self?.rpc.call("ping", as: Pong.self, timeout: 3)) != nil
+            guard let self, !alive, !Task.isCancelled, self.link === link, self.state == .connected else { return }
+            self.reconnectNow(reason: "回到前景，連線已失效")
         }
     }
 
@@ -166,6 +180,7 @@ final class ConnectionManager {
         // 5. Done with the VPS: from here on, all traffic is on the DataChannel.
         try? await signaling.send(["type": "bye"])
         try Task.checkCancellation()
+        guard link.channel.readyState == .open else { throw LinkError.closed }
         rpc.attach(link)
         setupMs = Date().timeIntervalSince(started) * 1000
         connectedSince = Date()
@@ -214,6 +229,7 @@ final class ConnectionManager {
     private func teardown() {
         monitorTask?.cancel()
         graceTask?.cancel()
+        probeTask?.cancel()
         rpc.detach()
         link?.close()
         link = nil

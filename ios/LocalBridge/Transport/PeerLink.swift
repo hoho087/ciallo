@@ -122,6 +122,12 @@ final class PeerLink: NSObject {
             lock.lock()
             openWaiter = cont
             lock.unlock()
+            // The channel may have changed state before the waiter was in place.
+            switch channel.readyState {
+            case .open: finishOpen(.success(()))
+            case .closing, .closed: finishOpen(.failure(LinkError.closed))
+            default: break
+            }
             DispatchQueue.global().asyncAfter(deadline: .now() + timeout) { [weak self] in
                 self?.finishOpen(.failure(LinkError.timeout("ICE 連通性檢查 / DTLS 握手")))
             }

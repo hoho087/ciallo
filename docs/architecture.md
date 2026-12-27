@@ -402,7 +402,7 @@ DataChannel 提供的是「可靠、有序的訊息通道」，上面還需要�
 |---|---|
 | `ping` | 應用層 RTT 量測（與 WebRTC stats 交叉比對） |
 | `server.info` | 版本、目前可用模型 |
-| `chat.send` / `chat.cancel` | 送出訊息（回應以通知串流）/ 中止生成 |
+| `chat.send` / `chat.cancel` | 送出訊息（回應以通知串流）/ 中止生成。`client_id` 由 App 為每則訊息產生，斷線後重送同一則不會重複建立 |
 | `conversations.list` / `get` / `rename` / `delete` | 歷史紀錄；`get` 由新到舊分頁（`before` 游標），每頁同時受筆數與編碼後大小限制 |
 | `documents.upload_begin` / `upload_chunk` / `upload_finish` | 分塊上傳（每塊 48 KB、base64、整檔 SHA-256 校驗） |
 | `documents.list` / `delete` | 文件管理（刪除時同步移除 FAISS 向量） |

@@ -96,6 +96,45 @@ def test_sources_are_in_the_history_while_the_answer_is_still_streaming(db):
     assert json.loads(seen[0]["sources_json"])[0]["filename"] == "a.md"
 
 
+def test_message_sent_again_is_not_stored_twice(db):
+    async def scenario():
+        body = "data: [DONE]\n\n"
+        service, session = ChatService(db, client(lambda r: httpx.Response(200, text=body)), None), FakeSession()
+        first = await service.send(session, {"content": "hi", "client_id": "c1"})
+        again = await service.send(session, {"content": "hi", "client_id": "c1"})
+        other = await service.send(session, {"content": "hi", "client_id": "c2"})
+        await asyncio.gather(*[task for _, task in service._running.values()])
+        return first, again, other
+
+    first, again, other = asyncio.run(scenario())
+    assert first["duplicate"] is False and again == first | {"duplicate": True}
+    assert other["message_id"] != first["message_id"]
+    assert db.one("SELECT COUNT(*) AS n FROM messages")["n"] == 4
+
+
+def test_database_from_before_client_id_is_upgraded(tmp_path):
+    path = tmp_path / "old.db"
+    old = Database(path)
+    old.execute("DROP INDEX idx_messages_client")
+    old.execute("ALTER TABLE messages DROP COLUMN client_id")
+    old.close()
+    upgraded = Database(path)
+    assert upgraded.all("SELECT client_id FROM messages") == []
+    upgraded.close()
+
+
+def test_conversations_are_paged(db):
+    for i in range(5):
+        db.execute("INSERT INTO conversations VALUES (?, ?, ?, ?)", (f"c{i}", f"t{i}", i, i))
+    service = ChatService(db, None, None)
+
+    def page(**params):
+        return [c["id"] for c in asyncio.run(service.list_conversations(FakeSession(), params))["conversations"]]
+
+    assert page(limit=2) == ["c4", "c3"] and page(limit=2, before=3) == ["c2", "c1"]
+    assert page(limit=-1) == ["c4"]
+
+
 class FakeSocket:
     """Replays Starlette's behaviour: receive_json raises KeyError on a binary frame."""
 

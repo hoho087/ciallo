@@ -4,6 +4,9 @@ struct ConversationListView: View {
     @Environment(AppModel.self) private var app
     @State private var conversations: [ConversationSummary] = []
     @State private var error: String?
+    @State private var hasMore = false
+
+    private static let pageSize = 100
     @State private var path: [ChatRoute] = []
 
     var body: some View {
@@ -35,6 +38,11 @@ struct ConversationListView: View {
                             }
                         }
                         .onDelete(perform: delete)
+                        if hasMore {
+                            Button("載入更早的對話") { Task { await loadMore() } }
+                                .font(.footnote)
+                                .frame(maxWidth: .infinity)
+                        }
                     }
                     .refreshable { await load() }
                 }
@@ -62,7 +70,23 @@ struct ConversationListView: View {
     private func load() async {
         guard app.connection.isConnected else { return }
         do {
-            conversations = try await app.rpc.call("conversations.list", ["limit": 100], as: ConversationList.self).conversations
+            conversations = try await app.rpc.call("conversations.list", ["limit": Self.pageSize],
+                                                   as: ConversationList.self).conversations
+            hasMore = conversations.count == Self.pageSize
+            error = nil
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func loadMore() async {
+        guard let last = conversations.last else { return }
+        do {
+            let page = try await app.rpc.call("conversations.list", ["limit": Self.pageSize, "before": last.updatedAt],
+                                              as: ConversationList.self).conversations
+            let known = Set(conversations.map(\.id))
+            conversations += page.filter { !known.contains($0.id) }
+            hasMore = page.count == Self.pageSize
             error = nil
         } catch {
             self.error = error.localizedDescription

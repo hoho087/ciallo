@@ -118,6 +118,17 @@ class ChatService:
         if effort is not None and effort not in REASONING_EFFORTS:
             raise RpcError(INVALID_PARAMS, f"reasoning_effort must be one of {sorted(REASONING_EFFORTS)}")
 
+        client_id = param(params, "client_id", str, required=False)
+        if client_id is not None:
+            if not 0 < len(client_id) <= 64:
+                raise RpcError(INVALID_PARAMS, "client_id must have 1 to 64 characters")
+            # Sent again because the connection broke before the first response arrived.
+            sent = {r["role"]: r for r in self.db.all(
+                "SELECT id, conversation_id, role FROM messages WHERE client_id = ?", (client_id,))}
+            if sent:
+                return {"conversation_id": sent["user"]["conversation_id"], "user_message_id": sent["user"]["id"],
+                        "message_id": sent["assistant"]["id"], "duplicate": True}
+
         now = now_ms()
         user_message_id, message_id = new_id(), new_id()
         with self.db.transaction():
@@ -133,12 +144,14 @@ class ChatService:
                     (conversation_id, title, now, now),
                 )
             self.db.execute(
-                "INSERT INTO messages (id, conversation_id, role, content, status, created_at) VALUES (?, ?, 'user', ?, 'done', ?)",
-                (user_message_id, conversation_id, content, now),
+                "INSERT INTO messages (id, conversation_id, role, content, status, client_id, created_at)"
+                " VALUES (?, ?, 'user', ?, 'done', ?, ?)",
+                (user_message_id, conversation_id, content, client_id, now),
             )
             self.db.execute(
-                "INSERT INTO messages (id, conversation_id, role, status, created_at) VALUES (?, ?, 'assistant', 'streaming', ?)",
-                (message_id, conversation_id, now + 1),
+                "INSERT INTO messages (id, conversation_id, role, status, client_id, created_at)"
+                " VALUES (?, ?, 'assistant', 'streaming', ?, ?)",
+                (message_id, conversation_id, client_id, now + 1),
             )
 
         task = asyncio.create_task(
@@ -146,7 +159,8 @@ class ChatService:
         )
         self._running[message_id] = (conversation_id, task)
         task.add_done_callback(lambda _t: self._running.pop(message_id, None))
-        return {"conversation_id": conversation_id, "user_message_id": user_message_id, "message_id": message_id}
+        return {"conversation_id": conversation_id, "user_message_id": user_message_id, "message_id": message_id,
+                "duplicate": False}
 
     async def cancel(self, session: Session, params: dict) -> dict:
         message_id = param(params, "message_id", str)
@@ -271,7 +285,7 @@ class ChatService:
     # ---- history ------------------------------------------------------------------------
 
     async def list_conversations(self, session: Session, params: dict) -> dict:
-        limit = min(param(params, "limit", int, required=False, default=50), 200)
+        limit = max(1, min(param(params, "limit", int, required=False, default=50), 200))
         before = param(params, "before", int, required=False)
         rows = self.db.all(
             """SELECT c.id, c.title, c.created_at, c.updated_at,

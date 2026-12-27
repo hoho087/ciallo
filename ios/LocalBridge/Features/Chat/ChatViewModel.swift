@@ -78,6 +78,10 @@ final class ChatViewModel {
     /// because a snapshot is up to a second old and stream pieces added to it would leave a gap.
     @ObservationIgnored private var live: Set<String> = []
     @ObservationIgnored private var olderCursor: Int64?
+    @ObservationIgnored private var loadedOnce = false
+    /// A message whose sending failed. It may have reached the server all the same, so sending
+    /// the same text again reuses its id and the server does not store it twice.
+    @ObservationIgnored private var failedSend: (text: String, clientID: String)?
 
     init(conversationID: String?) {
         self.conversationID = conversationID
@@ -106,12 +110,11 @@ final class ChatViewModel {
             let detail = try await rpc.call("conversations.get", ["id": conversationID], as: ConversationDetail.self)
             title = detail.conversation.title
             let page = detail.messages.map(ChatMessage.init)
-            if messages.isEmpty {
-                messages = page
+            merge(page)
+            if !loadedOnce {             // later refreshes must not move the cursor back to the newest page
+                loadedOnce = true
                 hasOlder = detail.hasMore ?? false
                 olderCursor = detail.nextBefore
-            } else {
-                merge(page)
             }
             error = nil
             // An answer still generating on the server whose stream we are not receiving
@@ -158,10 +161,17 @@ final class ChatViewModel {
         input = ""
         var params: [String: Any] = ["content": text, "use_rag": useRAG, "reasoning_effort": effort]
         if let conversationID { params["conversation_id"] = conversationID }
+        let clientID = failedSend?.text == text ? failedSend!.clientID : UUID().uuidString
+        params["client_id"] = clientID
         do {
             let result = try await rpc.call("chat.send", params, as: SendResult.self)
+            failedSend = nil
             if conversationID == nil { title = String(text.prefix(40)) }
             conversationID = result.conversationId
+            if result.duplicate == true {        // answered, or being answered, since the first attempt
+                await load()
+                return
+            }
             messages.append(ChatMessage(id: result.userMessageId, role: "user", content: text, status: "done"))
             messages.append(ChatMessage(id: result.messageId, role: "assistant", content: "", status: "streaming",
                                         rag: useRAG ? .pending : .off))
@@ -171,6 +181,7 @@ final class ChatViewModel {
             for (method, params) in early.removeValue(forKey: result.messageId) ?? [] { handle(method, params) }
         } catch {
             input = text
+            failedSend = (text, clientID)
             self.error = error.localizedDescription
         }
     }

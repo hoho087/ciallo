@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import threading
+import time
+
 import numpy as np
 import pytest
 
 from app import cli
+from app.rag.embedder import Embedder
 from app.rag.index import VectorIndex
 
 
@@ -69,6 +73,34 @@ def test_reindex_of_an_empty_library(tmp_path, monkeypatch):
     old.save()
     assert cli.main(["reindex"]) == 0
     assert VectorIndex(tmp_path / "faiss.index", "model-b").size == 0
+
+
+class SlowModel:
+    """1 ms per text; the vector says which text it belongs to."""
+
+    def __init__(self):
+        self.batches = []
+
+    def encode(self, texts, **kw):
+        self.batches.append(list(texts))
+        time.sleep(0.001 * len(texts))
+        return np.array([[len(t), 1] for t in texts], dtype=np.float32)
+
+
+def test_a_question_does_not_wait_for_a_whole_document():
+    embedder = Embedder("m")
+    embedder._model = model = SlowModel()
+    texts = ["x" * (i % 7 + 1) for i in range(600)]
+    result = []
+    worker = threading.Thread(target=lambda: result.append(embedder.embed_documents(texts)))
+    worker.start()
+    time.sleep(0.05)
+    embedder.embed_query("question")
+    assert worker.is_alive()                                  # answered while the document is still running
+    worker.join()
+    at = model.batches.index(["question"])
+    assert 0 < at < len(model.batches) - 1
+    assert [int(v[0]) for v in result[0]] == [len(t) for t in texts]      # original order kept
 
 
 def test_empty_index_is_never_stale(tmp_path):

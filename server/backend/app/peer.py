@@ -134,9 +134,18 @@ class PeerManager:
                     del self._sessions[device_id]
                 await session.close()
 
-        await pc.setRemoteDescription(RTCSessionDescription(sdp=offer_sdp, type="offer"))
-        answer = await pc.createAnswer()
-        await pc.setLocalDescription(answer)   # aiortc gathers all candidates here (no trickle)
+        try:
+            await pc.setRemoteDescription(RTCSessionDescription(sdp=offer_sdp, type="offer"))
+            # The offer carries every candidate the phone will send, but does not say so. Without
+            # this, ICE waits for more of them forever and an abandoned attempt is never cleaned up.
+            await pc.addIceCandidate(None)
+            answer = await pc.createAnswer()
+            await pc.setLocalDescription(answer)   # aiortc gathers all candidates here (no trickle)
+        except BaseException:
+            if self._sessions.get(device_id) is session:
+                del self._sessions[device_id]
+            await session.close()
+            raise
         self.db.execute("UPDATE devices SET last_seen_at = ? WHERE id = ?", (now_ms(), device_id))
         return pc.localDescription.sdp
 

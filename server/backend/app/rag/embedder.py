@@ -3,6 +3,9 @@
 The model loads lazily on first use, because importing torch and loading BGE-M3
 takes several seconds and about 2 GB of RAM. Calls are blocking; callers run them
 in a worker thread.
+
+The model runs one batch at a time. Indexing a large document takes minutes, so it is done in
+small batches and lets a waiting query go first: a question waits for one batch at most.
 """
 
 from __future__ import annotations
@@ -12,6 +15,9 @@ import threading
 import numpy as np
 
 
+BATCH_SIZE = 4
+
+
 class Embedder:
     def __init__(self, model_name: str, query_prefix: str = "", device: str = "cpu"):
         self.model_name = model_name
@@ -19,6 +25,8 @@ class Embedder:
         self.device = device
         self._model = None
         self._lock = threading.Lock()
+        self._turn = threading.Condition()
+        self._queries = 0                    # queries waiting for, or using, the model
 
     @property
     def signature(self) -> str:
@@ -40,17 +48,36 @@ class Embedder:
         return int(get_dim())
 
     def embed_documents(self, texts: list[str]) -> np.ndarray:
-        return self._encode(texts)
+        if not texts:
+            return self._encode(texts)
+        # Similar lengths together, so short texts are not padded to the length of long ones.
+        order = sorted(range(len(texts)), key=lambda i: len(texts[i]))
+        parts = []
+        for start in range(0, len(order), BATCH_SIZE):
+            with self._turn:
+                self._turn.wait_for(lambda: self._queries == 0)
+            parts.append(self._encode([texts[i] for i in order[start:start + BATCH_SIZE]]))
+        vectors = np.concatenate(parts)
+        out = np.empty_like(vectors)
+        out[order] = vectors
+        return out
 
     def embed_query(self, text: str) -> np.ndarray:
-        return self._encode([self.query_prefix + text])[0]
+        with self._turn:
+            self._queries += 1
+        try:
+            return self._encode([self.query_prefix + text])[0]
+        finally:
+            with self._turn:
+                self._queries -= 1
+                self._turn.notify_all()
 
     def _encode(self, texts: list[str]) -> np.ndarray:
         model = self._load()
         with self._lock:
             vectors = model.encode(
                 texts,
-                batch_size=16,
+                batch_size=BATCH_SIZE,
                 normalize_embeddings=True,   # unit length, so inner product == cosine similarity
                 convert_to_numpy=True,
                 show_progress_bar=False,

@@ -52,6 +52,7 @@ CREATE TABLE IF NOT EXISTS messages (
     rag_status      TEXT,                           -- NULL (RAG off) | ok | empty | error
     rag_error       TEXT,
     rag_trace_json  TEXT,                           -- retrieval loop rounds (queries, expansions)
+    client_id       TEXT,                           -- chosen by the client per message; makes a resend harmless
     created_at      INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, created_at);
@@ -100,9 +101,10 @@ class Database:
     def _migrate(self) -> None:
         """Add columns introduced after the first release to existing databases."""
         columns = {r["name"] for r in self.conn.execute("PRAGMA table_info(messages)")}
-        for name in ("rag_status", "rag_error", "rag_trace_json"):
+        for name in ("rag_status", "rag_error", "rag_trace_json", "client_id"):
             if name not in columns:
                 self.conn.execute(f"ALTER TABLE messages ADD COLUMN {name} TEXT")
+        self.conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_client ON messages(client_id)")
 
     def execute(self, sql: str, params: tuple | dict = ()) -> sqlite3.Cursor:
         return self.conn.execute(sql, params)

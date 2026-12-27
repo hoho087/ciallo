@@ -113,7 +113,11 @@ async def handle_signaling(ws: WebSocket, ctx: "AppContext") -> None:
                 device = _load_device(ctx, device_id)   # re-check: it may have been revoked meanwhile
                 _check_sig(device["public_key"], signed_message(CTX_SDP, nonce, "offer", offer), msg.get("sig"))
 
-                answer = await ctx.peers.accept_offer(device_id, offer)
+                try:
+                    answer = await ctx.peers.accept_offer(device_id, offer)
+                except Exception as exc:   # unusable SDP, or replaced by a newer offer meanwhile
+                    log.warning("device %s: offer failed: %s: %s", device_id, type(exc).__name__, exc)
+                    raise SignalingError("offer_failed", "the connection could not be set up")
                 offer_hash = hashlib.sha256(offer.encode()).hexdigest()
                 server_sig = ctx.identity.sign(signed_message(CTX_SDP, nonce, "answer", offer_hash, answer))
                 await ws.send_json({"type": "answer", "sdp": answer, "sig": b64u_encode(server_sig)})

@@ -63,7 +63,12 @@ struct ConversationDetail: Decodable {
     let nextBefore: Int64?              // pass as `before` to fetch the previous page
 }
 
-struct SendResult: Decodable { let conversationId: String; let userMessageId: String; let messageId: String }
+struct SendResult: Decodable {
+    let conversationId: String
+    let userMessageId: String
+    let messageId: String
+    let duplicate: Bool?                // the server already had this message (it was sent again)
+}
 struct CancelResult: Decodable { let cancelled: Bool }
 
 /// One round of the server's retrieval loop: the searches it ran and the passages it read further.
